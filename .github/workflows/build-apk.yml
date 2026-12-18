@@ -1,0 +1,104 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure release keystore (stable SHA fingerprints for Firebase)
+        run: |
+          if [ ! -f keystore/layyah-release.keystore ]; then
+            mkdir -p keystore
+            keytool -genkeypair -v \
+              -keystore keystore/layyah-release.keystore \
+              -alias layyah -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass layyah123 -keypass layyah123 \
+              -dname "CN=Layyah Food Delivery, OU=App, O=Layyah, L=Layyah, ST=Punjab, C=PK"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add keystore/layyah-release.keystore
+            git commit -m "Add release keystore for stable signing fingerprints [skip ci]"
+            git push
+          fi
+
+      - name: Print signing fingerprints
+        run: |
+          keytool -list -v -keystore keystore/layyah-release.keystore \
+            -alias layyah -storepass layyah123 | grep -E "SHA1:|SHA256:" > fingerprints.txt
+          cat fingerprints.txt
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate app assets
+        run: node scripts/make-assets.js
+
+      - name: Expo prebuild
+        run: npx expo prebuild --platform android --clean
+
+      - name: Build APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: layyah-food-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish APK to GitHub Release (public download link)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk layyah-food-delivery.apk
+          SHA1=$(grep "SHA1:" fingerprints.txt | head -1 | sed 's/.*SHA1: *//')
+          SHA256=$(grep "SHA256:" fingerprints.txt | head -1 | sed 's/.*SHA256: *//')
+          cat > release-notes.md <<EOF
+          Layyah Food Delivery — Android test APK v1.0.0
+
+          Install: download layyah-food-delivery.apk and open it on your Android phone (allow "Install unknown apps" if asked).
+
+          Demo OTP mode: the login code is shown on screen for testing.
+          Real SMS OTP: in Firebase Console (project app33-e5f16) enable Authentication, Phone, add Android app com.layyah.fooddelivery with these fingerprints, then set PHONE_AUTH_ENABLED=true in lib/auth.js and rebuild.
+          - SHA-1: $SHA1
+          - SHA-256: $SHA256
+          EOF
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 layyah-food-delivery.apk fingerprints.txt --clobber
+            gh release edit v1.0.0 --notes-file release-notes.md
+          else
+            gh release create v1.0.0 layyah-food-delivery.apk fingerprints.txt \
+              --title "Layyah Food Delivery v1.0.0 (test APK)" \
+              --notes-file release-notes.md \
+              --target "$GITHUB_SHA"
+          fi
