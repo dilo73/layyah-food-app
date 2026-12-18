@@ -19,7 +19,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { FirebaseRecaptchaVerifierModal } from 'expo-firebase-recaptcha';
+// expo-firebase-recaptcha removed: its expo-firebase-core native module breaks the Gradle build.
+// Demo OTP mode does not need it; re-add a compatible verifier when real SMS OTP is enabled.
+const FirebaseRecaptchaVerifierModal = () => null;
 import {
   FIREBASE_CONFIG,
   FIREBASE_CONNECTED,
