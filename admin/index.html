@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Layyah Food Delivery — Admin</title>
+<style>
+  :root{
+    --brand:#9E1B32; --brand-dark:#7A1020; --gold:#C9A227; --cream:#FFFBF7;
+    --ink:#2B1A1E; --muted:#8A7378; --line:#F0E2DC; --green:#1E7A46; --red:#C0392B;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--cream);color:var(--ink)}
+  header{background:#fff;border-bottom:1px solid var(--line);padding:14px 20px;display:flex;align-items:center;gap:12px}
+  header h1{font-size:19px;color:var(--brand);margin:0}
+  header .sub{color:var(--muted);font-size:12px}
+  header .spacer{flex:1}
+  .wrap{max-width:1100px;margin:0 auto;padding:20px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:16px}
+  .card h2{margin:0 0 10px;font-size:16px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+  .stat{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px;text-align:center}
+  .stat .num{font-size:26px;font-weight:900;color:var(--brand)}
+  .stat .lbl{color:var(--muted);font-size:12px;margin-top:2px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+  .btn{background:var(--brand);color:#fff;border:0;border-radius:10px;padding:8px 14px;font-weight:700;cursor:pointer;font-size:13px}
+  .btn.green{background:var(--green)} .btn.ink{background:var(--ink)} .btn.gold{background:var(--gold);color:#3a2c00}
+  .btn:disabled{opacity:.5;cursor:default}
+  .btn.small{padding:5px 10px;font-size:12px}
+  input[type=tel],input[type=text]{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:12px;font-size:15px;margin:6px 0 12px}
+  label{font-size:13px;font-weight:700}
+  .muted{color:var(--muted);font-size:12px}
+  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800}
+  .badge.ok{background:#e3f4ea;color:var(--green)} .badge.wait{background:#fff3d6;color:#8a6d1f}
+  .badge.cod{background:#f3e8ea;color:var(--brand-dark)} .badge.grey{background:#f0e2dc;color:var(--muted)}
+  .stars{color:var(--gold);letter-spacing:1px}
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  .tab{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:#fff;cursor:pointer;font-weight:700;font-size:13px}
+  .tab.active{background:var(--brand);color:#fff;border-color:var(--brand)}
+  .hidden{display:none}
+  .err{background:#fdecec;border:1px solid #f3c2c2;color:#7a1020;border-radius:12px;padding:12px;margin:12px 0;font-size:13px}
+  .note{background:#fff8e6;border:1px solid var(--gold);border-radius:12px;padding:12px;margin:12px 0;font-size:13px}
+  .switch{position:relative;width:44px;height:24px;appearance:none;background:#e5d5d0;border-radius:999px;cursor:pointer;outline:none;transition:.15s}
+  .switch:checked{background:var(--green)}
+  .switch::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}
+  .switch:checked::after{left:23px}
+  .scrollx{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Layyah Food Delivery — Admin</h1>
+    <div class="sub">Shops, orders, payments, riders, support &amp; ratings</div>
+  </div>
+  <div class="spacer"></div>
+  <span id="who" class="muted"></span>
+  <button id="logoutBtn" class="btn ink small hidden">Logout</button>
+</header>
+
+<div class="wrap">
+  <!-- Login -->
+  <div id="loginCard" class="card">
+    <h2>Admin login</h2>
+    <p class="muted">Sign in with the owner mobile number. A one-time code is sent by SMS.</p>
+    <div id="loginError" class="err hidden"></div>
+    <div id="phoneStep">
+      <label for="phoneInput">Mobile number</label>
+      <input id="phoneInput" type="tel" placeholder="03706508036" />
+      <button id="sendCodeBtn" class="btn">Send OTP code</button>
+    </div>
+    <div id="otpStep" class="hidden">
+      <label for="codeInput">6-digit code</label>
+      <input id="codeInput" type="text" inputmode="numeric" maxlength="6" placeholder="••••••" />
+      <button id="verifyBtn" class="btn green">Verify &amp; login</button>
+      <button id="backBtn" class="btn ink">Change number</button>
+    </div>
+    <div id="recaptcha"></div>
+    <div class="note">
+      Only <strong>+92 370 6508036</strong> can open this panel. If SMS login says
+      phone sign-in is not enabled, turn it on in the Firebase Console:
+      Authentication → Sign-in method → Phone → Enable.
+    </div>
+  </div>
+
+  <!-- Dashboard -->
+  <div id="dash" class="hidden">
+    <div class="stats">
+      <div class="stat"><div class="num" id="stShops">–</div><div class="lbl">Shops</div></div>
+      <div class="stat"><div class="num" id="stOrdersToday">–</div><div class="lbl">Orders today</div></div>
+      <div class="stat"><div class="num" id="stPendingPay">–</div><div class="lbl">Payments to verify</div></div>
+      <div class="stat"><div class="num" id="stSupport">–</div><div class="lbl">Support messages</div></div>
+      <div class="stat"><div class="num" id="stRiders">–</div><div class="lbl">Riders</div></div>
+      <div class="stat"><div class="num" id="stRatings">–</div><div class="lbl">Ratings</div></div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="orders">Orders</button>
+      <button class="tab" data-tab="shops">Shops</button>
+      <button class="tab" data-tab="riders">Riders</button>
+      <button class="tab" data-tab="support">Support</button>
+      <button class="tab" data-tab="ratings">Ratings</button>
+    </div>
+
+    <div id="tab-orders" class="card">
+      <h2>Orders</h2>
+      <div class="scrollx"><table>
+        <thead><tr><th>#</th><th>Customer</th><th>Shop</th><th>Items</th><th>Total</th><th>Payment</th><th>Status</th><th>Action</th></tr></thead>
+        <tbody id="ordersBody"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+
+    <div id="tab-shops" class="card hidden">
+      <h2>Shops</h2>
+      <div class="scrollx"><table>
+        <thead><tr><th>Shop</th><th>Owner</th><th>Area</th><th>Open</th><th>Verified</th><th>Rating</th></tr></thead>
+        <tbody id="shopsBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+
+    <div id="tab-riders" class="card hidden">
+      <h2>Riders</h2>
+      <div class="scrollx"><table>
+        <thead><tr><th>Rider</th><th>Phone</th><th>Bike</th><th>Online</th><th>Verified</th><th>Deliveries</th></tr></thead>
+        <tbody id="ridersBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+
+    <div id="tab-support" class="card hidden">
+      <h2>Support messages</h2>
+      <div id="supportList"><p class="muted">Loading…</p></div>
+    </div>
+
+    <div id="tab-ratings" class="card hidden">
+      <h2>Ratings &amp; reviews</h2>
+      <div class="scrollx"><table>
+        <thead><tr><th>Shop</th><th>Customer</th><th>Stars</th><th>Review</th><th>Date</th></tr></thead>
+        <tbody id="ratingsBody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script>
+  // Same public web config as the app (lib/auth.js).
+  var FIREBASE_CONFIG = {
+    apiKey: 'AIzaSyBzzRYNLjKQKhnI5OXe4UC6lKlMY0nWWsM',
+    authDomain: 'app33-e5f16.firebaseapp.com',
+    projectId: 'app33-e5f16',
+    storageBucket: 'app33-e5f16.firebasestorage.app',
+    messagingSenderId: '32543902431',
+    appId: '1:32543902431:web:c79f7cd261bc15a999776a'
+  };
+  var ADMIN_PHONE = '+923706508036';
+  var AREAS = {
+    'layyah-city': 'Layyah City', 'chowk-azam': 'Chowk Azam', 'fateh-pur': 'Fateh Pur',
+    'karor': 'Karor Lal Esan', 'chaubara': 'Chaubara', 'jaman-shah': 'Jaman Shah'
+  };
+
+  firebase.initializeApp(FIREBASE_CONFIG);
+  var auth = firebase.auth();
+  var db = firebase.firestore();
+
+  var data = { shops: [], orders: [], users: [], support: [], ratings: [] };
+  var confirmation = null;
+  var unsubs = [];
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function rs(n) { return 'Rs ' + Number(n || 0).toLocaleString('en-PK'); }
+  function normalizePhone(raw) {
+    var p = String(raw || '').replace(/[\s-]/g, '');
+    if (p.indexOf('0') === 0) p = '+92' + p.slice(1);
+    if (p.indexOf('92') === 0) p = '+' + p;
+    return p;
+  }
+  function starsText(n) {
+    var s = '';
+    for (var i = 1; i <= 5; i++) s += i <= n ? '★' : '☆';
+    return '<span class="stars">' + s + '</span>';
+  }
+  function paymentBadge(o) {
+    var st = o.paymentStatus || (o.payment === 'cash' ? 'cod' : 'pending_verification');
+    if (st === 'verified') return '<span class="badge ok">Paid ✓</span>';
+    if (st === 'pending_verification') {
+      return '<span class="badge wait">Verify payment</span>' +
+        (o.paymentTxnId ? '<div class="muted">Txn ' + esc(o.paymentTxnId) + '</div>' : '');
+    }
+    return '<span class="badge cod">Cash on delivery</span>';
+  }
+
+  function showError(msg) {
+    var el = $('loginError');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+  function clearError() { $('loginError').classList.add('hidden'); }
+
+  // ── Login ────────────────────────────────────────────────────────────────
+  window.recaptchaVerifier = new firebase.auth.RecaptchaVerifier('recaptcha', { size: 'invisible' });
+
+  $('sendCodeBtn').addEventListener('click', function () {
+    clearError();
+    var phone = normalizePhone($('phoneInput').value);
+    if (phone !== ADMIN_PHONE) {
+      showError('This panel is only for the owner number +92 370 6508036.');
+      return;
+    }
+    $('sendCodeBtn').disabled = true;
+    auth.signInWithPhoneNumber(phone, window.recaptchaVerifier)
+      .then(function (c) {
+        confirmation = c;
+        $('phoneStep').classList.add('hidden');
+        $('otpStep').classList.remove('hidden');
+      })
+      .catch(function (e) {
+        if (e && e.code === 'auth/operation-not-allowed') {
+          showError('Phone sign-in is not enabled yet. Firebase Console → Authentication → Sign-in method → Phone → Enable, then try again.');
+        } else {
+          showError('Could not send the code (' + (e && e.code ? e.code : 'error') + '). Please try again.');
+        }
+      })
+      .then(function () { $('sendCodeBtn').disabled = false; });
+  });
+
+  $('verifyBtn').addEventListener('click', function () {
+    clearError();
+    if (!confirmation) return;
+    $('verifyBtn').disabled = true;
+    confirmation.confirm($('codeInput').value.trim())
+      .catch(function () { showError('Wrong code. Please check the SMS and try again.'); })
+      .then(function () { $('verifyBtn').disabled = false; });
+  });
+
+  $('backBtn').addEventListener('click', function () {
+    $('otpStep').classList.add('hidden');
+    $('phoneStep').classList.remove('hidden');
+  });
+
+  $('logoutBtn').addEventListener('click', function () { auth.signOut(); });
+
+  auth.onAuthStateChanged(function (user) {
+    if (user && user.phoneNumber === ADMIN_PHONE) {
+      $('loginCard').classList.add('hidden');
+      $('dash').classList.remove('hidden');
+      $('logoutBtn').classList.remove('hidden');
+      $('who').textContent = user.phoneNumber;
+      startListeners();
+    } else {
+      if (user) {
+        showError('This number is not allowed in the admin panel.');
+        auth.signOut();
+      }
+      $('loginCard').classList.remove('hidden');
+      $('dash').classList.add('hidden');
+      $('logoutBtn').classList.add('hidden');
+      $('who').textContent = '';
+      stopListeners();
+    }
+  });
+
+  // ── Tabs ─────────────────────────────────────────────────────────────────
+  document.querySelectorAll('.tab').forEach(function (t) {
+    t.addEventListener('click', function () {
+      document.querySelectorAll('.tab').forEach(function (x) { x.classList.remove('active'); });
+      t.classList.add('active');
+      ['orders', 'shops', 'riders', 'support', 'ratings'].forEach(function (name) {
+        $('tab-' + name).classList.toggle('hidden', name !== t.dataset.tab);
+      });
+    });
+  });
+
+  // ── Data ─────────────────────────────────────────────────────────────────
+  function startListeners() {
+    stopListeners();
+    var watch = function (coll, key) {
+      unsubs.push(db.collection(coll).onSnapshot(function (snap) {
+        data[key] = snap.docs.map(function (d) { var v = d.data(); v.id = v.id || d.id; return v; });
+        render();
+      }, function () { /* rules may block until published */ }));
+    };
+    watch('lfd_shops', 'shops');
+    watch('lfd_orders', 'orders');
+    watch('lfd_users', 'users');
+    watch('lfd_support', 'support');
+    watch('lfd_ratings', 'ratings');
+  }
+  function stopListeners() { unsubs.forEach(function (u) { u(); }); unsubs = []; }
+
+  function shopName(id) {
+    var s = data.shops.filter(function (x) { return x.id === id; })[0];
+    return s ? s.name : id;
+  }
+  function shopRating(id) {
+    var list = data.ratings.filter(function (r) { return r.shopId === id; });
+    if (!list.length) return 'New';
+    var avg = list.reduce(function (a, r) { return a + (r.stars || 0); }, 0) / list.length;
+    return avg.toFixed(1) + ' (' + list.length + ')';
+  }
+
+  function render() {
+    var today = new Date().toDateString();
+    $('stShops').textContent = data.shops.length;
+    $('stOrdersToday').textContent = data.orders.filter(function (o) {
+      return new Date(o.createdAt || 0).toDateString() === today;
+    }).length;
+    $('stPendingPay').textContent = data.orders.filter(function (o) {
+      return o.paymentStatus === 'pending_verification';
+    }).length;
+    $('stSupport').textContent = data.support.length;
+    $('stRiders').textContent = data.users.filter(function (u) { return u.role === 'rider'; }).length;
+    $('stRatings').textContent = data.ratings.length;
+
+    // Orders (newest first)
+    var orders = data.orders.slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+    $('ordersBody').innerHTML = orders.length ? orders.map(function (o) {
+      var items = (o.lines || []).map(function (l) { return esc(l.name) + ' ×' + l.qty; }).join(', ');
+      var action = o.paymentStatus === 'pending_verification'
+        ? '<button class="btn green small" onclick="verifyPayment(\'' + o.id + '\')">Verify payment</button>'
+        : '<span class="muted">—</span>';
+      return '<tr>' +
+        '<td><strong>#' + esc(o.number) + '</strong><div class="muted">' + new Date(o.createdAt || 0).toLocaleString() + '</div></td>' +
+        '<td>' + esc(o.customerName) + '<div class="muted">' + esc(o.customerPhone) + '</div><div class="muted">' + esc(o.address) + ', ' + esc(AREAS[o.areaId] || o.areaId) + '</div></td>' +
+        '<td>' + esc(o.shopName) + '</td>' +
+        '<td>' + items + (o.note ? '<div class="muted">Note: ' + esc(o.note) + '</div>' : '') + '</td>' +
+        '<td><strong>' + rs(o.total) + '</strong><div class="muted">' + esc(o.paymentMethod || o.payment || 'cash') + '</div></td>' +
+        '<td>' + paymentBadge(o) + '</td>' +
+        '<td>' + esc(o.status) + (o.riderPhone ? '<div class="muted">Rider ' + esc(o.riderPhone) + '</div>' : '') + '</td>' +
+        '<td>' + action + '</td></tr>';
+    }).join('') : '<tr><td colspan="8" class="muted">No orders yet.</td></tr>';
+
+    // Shops
+    $('shopsBody').innerHTML = data.shops.length ? data.shops.map(function (s) {
+      return '<tr>' +
+        '<td><strong>' + esc(s.name) + '</strong><div class="muted">' + esc(s.tagline || '') + '</div><div class="muted">' + esc(s.address || '') + '</div></td>' +
+        '<td>' + esc(s.ownerPhone) + '</td>' +
+        '<td>' + esc(AREAS[s.areaId] || s.areaId) + '</td>' +
+        '<td><span class="badge ' + (s.open ? 'ok' : 'grey') + '">' + (s.open ? 'Open' : 'Closed') + '</span></td>' +
+        '<td><input type="checkbox" class="switch" ' + (s.verified ? 'checked' : '') +
+          ' onchange="toggleVerified(\'' + s.id + '\', this.checked)" /></td>' +
+        '<td>' + shopRating(s.id) + '</td></tr>';
+    }).join('') : '<tr><td colspan="6" class="muted">No shops registered yet.</td></tr>';
+
+    // Riders
+    var riders = data.users.filter(function (u) { return u.role === 'rider'; });
+    $('ridersBody').innerHTML = riders.length ? riders.map(function (u) {
+      var r = u.rider || {};
+      var done = data.orders.filter(function (o) { return o.riderPhone === u.phone && o.status === 'Delivered'; }).length;
+      return '<tr><td><strong>' + esc(u.name) + '</strong></td><td>' + esc(u.phone) + '</td>' +
+        '<td>' + esc(r.bike || '—') + '</td>' +
+        '<td><span class="badge ' + (r.online ? 'ok' : 'grey') + '">' + (r.online ? 'Online' : 'Offline') + '</span></td>' +
+        '<td><input type="checkbox" class="switch" ' + (r.verified ? 'checked' : '') +
+          ' onchange="toggleRiderVerified(\'' + esc(u.phone) + '\', this.checked)" /></td>' +
+        '<td>' + done + '</td></tr>';
+    }).join('') : '<tr><td colspan="6" class="muted">No riders registered yet.</td></tr>';
+
+    // Support (newest first)
+    var msgs = data.support.slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+    $('supportList').innerHTML = msgs.length ? msgs.map(function (m) {
+      var wa = String(m.phone || '').replace(/[^0-9]/g, '');
+      return '<div class="card" style="margin-bottom:10px"><strong>' + esc(m.name) + '</strong> ' +
+        '<span class="muted">' + esc(m.phone) + ' • ' + new Date(m.at || 0).toLocaleString() + '</span>' +
+        '<p style="margin:8px 0">' + esc(m.message) + '</p>' +
+        '<a class="btn green small" style="text-decoration:none" target="_blank" href="https://wa.me/' + wa + '">Reply on WhatsApp</a></div>';
+    }).join('') : '<p class="muted">No support messages yet.</p>';
+
+    // Ratings (newest first)
+    var ratings = data.ratings.slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+    $('ratingsBody').innerHTML = ratings.length ? ratings.map(function (r) {
+      return '<tr><td>' + esc(shopName(r.shopId)) + '</td><td>' + esc(r.customerName) + '</td>' +
+        '<td>' + starsText(r.stars) + '</td><td>' + esc(r.text || '') + '</td>' +
+        '<td>' + new Date(r.at || 0).toLocaleDateString() + '</td></tr>';
+    }).join('') : '<tr><td colspan="5" class="muted">No ratings yet.</td></tr>';
+  }
+
+  // ── Actions ──────────────────────────────────────────────────────────────
+  window.verifyPayment = function (orderId) {
+    db.collection('lfd_orders').doc(orderId).update({ paymentStatus: 'verified' })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.toggleVerified = function (shopId, value) {
+    db.collection('lfd_shops').doc(shopId).update({ verified: !!value })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.toggleRiderVerified = function (phone, value) {
+    var docId = String(phone).replace(/[^0-9]/g, '');
+    var u = data.users.filter(function (x) { return x.phone === phone; })[0];
+    if (!u) return;
+    var rider = Object.assign({}, u.rider || {}, { verified: !!value });
+    db.collection('lfd_users').doc(docId).update({ rider: rider })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+</script>
+</body>
+</html>
