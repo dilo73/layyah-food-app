@@ -179,6 +179,8 @@
       <div class="stat"><div class="num" id="stSupportUnread">–</div><div class="lbl">Unread support</div></div>
       <div class="stat"><div class="num" id="stSupport">–</div><div class="lbl">Support messages</div></div>
       <div class="stat"><div class="num" id="stRatings">–</div><div class="lbl">Ratings</div></div>
+      <div class="stat"><div class="num" id="stComplaints">–</div><div class="lbl">Open complaints</div></div>
+      <div class="stat"><div class="num" id="stCodPending">–</div><div class="lbl">COD cash to collect</div></div>
     </div>
 
     <!-- Charts -->
@@ -206,7 +208,9 @@
       <button class="tab" data-tab="shops">Shops</button>
       <button class="tab" data-tab="riders">Riders</button>
       <button class="tab" data-tab="support">Support</button>
+      <button class="tab" data-tab="complaints">Complaints</button>
       <button class="tab" data-tab="ratings">Ratings</button>
+      <button class="tab" data-tab="settings">App settings</button>
     </div>
 
     <div id="tab-orders" class="card">
@@ -224,6 +228,7 @@
           <option>On the way</option>
           <option>Delivered</option>
           <option>Rejected</option>
+          <option>Cancelled</option>
         </select>
         <input id="orderSearch" type="text" placeholder="Search customer / phone / order #" />
       </div>
@@ -259,6 +264,26 @@
     <div id="tab-support" class="card hidden">
       <h2>Support messages</h2>
       <div id="supportList"><p class="muted">Loading…</p></div>
+    </div>
+
+    <div id="tab-complaints" class="card hidden">
+      <h2>Complaints</h2>
+      <div id="complaintsList"><p class="muted">Loading…</p></div>
+    </div>
+
+    <div id="tab-settings" class="card hidden">
+      <h2>App settings</h2>
+      <h3 style="margin-top:0">App update notice</h3>
+      <p class="muted">When the latest version below is higher than the app on a customer's phone, the app shows an "Update available" banner linking to the update URL.</p>
+      <div class="detailgrid">
+        <div><div class="k">Latest version</div><input id="appLatestVersion" type="text" placeholder="e.g. 1.2.0" /></div>
+        <div><div class="k">Update URL</div><input id="appUpdateUrl" type="text" placeholder="https://…" /></div>
+        <div><div class="k">Message (optional)</div><input id="appUpdateMessage" type="text" placeholder="e.g. New features inside" /></div>
+      </div>
+      <div class="btnrow" style="margin-top:10px">
+        <button class="btn green small" onclick="saveAppUpdate()">Save update notice</button>
+        <span class="muted" id="appUpdateSaved"></span>
+      </div>
     </div>
 
     <div id="tab-ratings" class="card hidden">
@@ -307,7 +332,7 @@
     'layyah-city': 'Layyah City', 'chowk-azam': 'Chowk Azam', 'fateh-pur': 'Fateh Pur',
     'karor': 'Karor Lal Esan', 'chaubara': 'Chaubara', 'jaman-shah': 'Jaman Shah'
   };
-  var STATUSES = ['Placed', 'Accepted', 'Preparing', 'On the way', 'Delivered', 'Rejected'];
+  var STATUSES = ['Placed', 'Accepted', 'Preparing', 'On the way', 'Delivered', 'Rejected', 'Cancelled'];
   var PIN_HASH_KEY = 'lfd_admin_pin_hash';
   var UNLOCK_KEY = 'lfd_admin_unlocked';
   var SUPPORT_SEEN_KEY = 'lfd_admin_support_seen_at';
@@ -317,7 +342,7 @@
   var db = firebase.firestore();
 
   var CATEGORIES = { food: 'Food', grocery: 'Grocery', medicine: 'Medicine', sweets: 'Sweets' };
-  var data = { shops: [], orders: [], users: [], support: [], ratings: [], menu: [] };
+  var data = { shops: [], orders: [], users: [], support: [], ratings: [], menu: [], complaints: [], metaApp: null };
   var confirmation = null;
   var unsubs = [];
   var unlocked = false;
@@ -581,7 +606,7 @@
     t.addEventListener('click', function () {
       document.querySelectorAll('.tab').forEach(function (x) { x.classList.remove('active'); });
       t.classList.add('active');
-      ['orders', 'shops', 'riders', 'support', 'ratings'].forEach(function (name) {
+      ['orders', 'shops', 'riders', 'support', 'complaints', 'ratings', 'settings'].forEach(function (name) {
         $('tab-' + name).classList.toggle('hidden', name !== t.dataset.tab);
       });
       if (t.dataset.tab === 'support') {
@@ -628,6 +653,17 @@
     watch('lfd_users', 'users');
     watch('lfd_support', 'support');
     watch('lfd_ratings', 'ratings');
+    watch('lfd_complaints', 'complaints');
+    unsubs.push(db.collection('lfd_meta').onSnapshot(function (snap) {
+      snap.docs.forEach(function (d) {
+        if (d.id === 'app') {
+          data.metaApp = d.data();
+          if (document.activeElement !== $('appLatestVersion')) $('appLatestVersion').value = data.metaApp.latestVersion || '';
+          if (document.activeElement !== $('appUpdateUrl')) $('appUpdateUrl').value = data.metaApp.updateUrl || '';
+          if (document.activeElement !== $('appUpdateMessage')) $('appUpdateMessage').value = data.metaApp.message || '';
+        }
+      });
+    }, function () { /* rules may block until published */ }));
   }
   function stopListeners() { unsubs.forEach(function (u) { u(); }); unsubs = []; }
 
@@ -642,6 +678,22 @@
     return avg.toFixed(1) + ' (' + list.length + ')';
   }
 
+  function deliveredAt(o) {
+    var h = (o.statusHistory || []).filter(function (x) { return x.status === 'Delivered'; });
+    return h.length ? h[h.length - 1].at : tsOf(o);
+  }
+  function riderRatingInfo(phone) {
+    var rated = data.orders.filter(function (o) { return o.riderPhone === phone && o.riderRating; });
+    if (!rated.length) return null;
+    var avg = rated.reduce(function (a, o) { return a + o.riderRating; }, 0) / rated.length;
+    return { avg: Math.round(avg * 10) / 10, count: rated.length };
+  }
+  function codPendingFor(phone) {
+    return data.orders.filter(function (o) {
+      return o.riderPhone === phone && o.status === 'Delivered' &&
+        (o.paymentStatus || 'cod') === 'cod' && !o.cashSubmittedAt;
+    });
+  }
   function periodStats(from, to) {
     var list = data.orders.filter(function (o) { return inRange(tsOf(o), from, to); });
     var delivered = list.filter(function (o) { return o.status === 'Delivered'; });
@@ -682,6 +734,10 @@
     $('stSupport').textContent = data.support.length;
     $('stSupportUnread').textContent = data.support.filter(function (m) { return tsOf(m) > seenAt; }).length;
     $('stRatings').textContent = data.ratings.length;
+    $('stComplaints').textContent = data.complaints.filter(function (c) { return c.status !== 'Resolved'; }).length;
+    $('stCodPending').textContent = rs(data.orders.filter(function (o) {
+      return o.status === 'Delivered' && (o.paymentStatus || 'cod') === 'cod' && !o.cashSubmittedAt;
+    }).reduce(function (s, o) { return s + totalOf(o); }, 0));
   }
 
   function barsHtml(buckets) {
@@ -798,6 +854,23 @@
       return '<li><span>' + esc(l.name) + ' ×' + esc(l.qty) + ' <span class="muted">(' + rs(l.price) + ' each)</span></span><b>' + rs(amt) + '</b></li>';
     }).join('');
     var payStatus = o.paymentStatus || (o.payment === 'cash' ? 'cod' : 'pending_verification');
+    var histHtml = (o.statusHistory || []).map(function (h) {
+      return esc(h.status) + ' — ' + new Date(h.at).toLocaleString();
+    }).join('<br/>');
+    var reasonHtml = '';
+    if (o.cancelReason) reasonHtml += '<div><div class="k">Cancel reason</div><div class="v">' + esc(o.cancelReason) + '</div></div>';
+    if (o.rejectReason) reasonHtml += '<div><div class="k">Reject reason</div><div class="v">' + esc(o.rejectReason) + '</div></div>';
+    if (o.scheduledFor) reasonHtml += '<div><div class="k">Scheduled for</div><div class="v">' + new Date(o.scheduledFor).toLocaleString() + '</div></div>';
+    if (o.riderRating) reasonHtml += '<div><div class="k">Rider rating</div><div class="v">' + starsText(o.riderRating) + '</div></div>';
+    reasonHtml += '<div><div class="k">Refund</div><div class="v">' +
+      (o.refundStatus === 'Refunded'
+        ? 'Refunded' + (o.refundNote ? ' — ' + esc(o.refundNote) : '')
+        : 'Not refunded <button class="btn gold small" onclick="markRefunded(\'' + o.id + '\')">Mark refunded</button>') +
+      '</div></div>';
+    reasonHtml += '<div><div class="k">COD cash</div><div class="v">' +
+      (payStatus === 'cod'
+        ? (o.cashSubmittedAt ? 'Submitted ' + new Date(o.cashSubmittedAt).toLocaleString() : 'With rider — not submitted yet')
+        : 'Online payment') + '</div></div>';
     return '<div class="detailgrid">' +
       '<div><div class="k">Order</div><div class="v">#' + esc(o.number) + ' <span class="muted">(' + esc(o.id) + ')</span></div></div>' +
       '<div><div class="k">Date / time</div><div class="v">' + new Date(tsOf(o)).toLocaleString() + '</div></div>' +
@@ -810,6 +883,8 @@
       '<div><div class="k">Payment</div><div class="v">' + esc(paymentMethodName(o)) + ' — ' + esc(payStatus) +
         (o.paymentTxnId ? '<br/><span class="muted">Transaction ID: ' + esc(o.paymentTxnId) + '</span>' : '') + '</div></div>' +
       (o.note ? '<div><div class="k">Customer note</div><div class="v">' + esc(o.note) + '</div></div>' : '') +
+      reasonHtml +
+      (histHtml ? '<div><div class="k">Status history</div><div class="v">' + histHtml + '</div></div>' : '') +
       '</div>' +
       '<ul class="lines">' + linesHtml +
       '<li><span>Subtotal</span><span>' + rs(o.subtotal) + '</span></li>' +
@@ -869,10 +944,39 @@
       '<div><div class="k">Menu items</div><div class="v">' + menuCount + '</div></div>' +
       '<div><div class="k">Orders (all time)</div><div class="v">' + shopOrders.length + '</div></div>' +
       '<div><div class="k">Delivered sales</div><div class="v">' + rs(revenue) + '</div></div>' +
+      '<div><div class="k">Sales today / week / month</div><div class="v">' +
+        rs(shopPeriodSales(s.id, startOfDay(new Date()).getTime())) + ' / ' +
+        rs(shopPeriodSales(s.id, startOfWeek(new Date()).getTime())) + ' / ' +
+        rs(shopPeriodSales(s.id, startOfMonth(new Date()).getTime())) + '</div></div>' +
+      '<div><div class="k">Orders today / week / month</div><div class="v">' +
+        shopPeriodOrders(s.id, startOfDay(new Date()).getTime()) + ' / ' +
+        shopPeriodOrders(s.id, startOfWeek(new Date()).getTime()) + ' / ' +
+        shopPeriodOrders(s.id, startOfMonth(new Date()).getTime()) + '</div></div>' +
+      '<div><div class="k">Hours</div><div class="v">' + esc(s.openTime || '09:00') + ' – ' + esc(s.closeTime || '23:00') +
+        ' • Prep ' + esc(s.prepMins != null ? s.prepMins : 15) + ' min • Per-km ' + rs(s.feePerKm != null ? s.feePerKm : 30) + '</div></div>' +
+      '<div><div class="k">Offer</div><div class="v">' + esc(s.offerText || '—') + '</div></div>' +
+      '<div><div class="k">Busy mode</div><div class="v">' + (s.busyMode ? 'ON (+' + (s.busyMins != null ? s.busyMins : 15) + ' min)' : 'Off') +
+        ' <button class="btn gold small" onclick="toggleShopBusy(\'' + s.id + '\', ' + (s.busyMode ? 'false' : 'true') + ')">' +
+        (s.busyMode ? 'Turn off' : 'Turn on') + '</button></div></div>' +
+      '<div><div class="k">Peak fee</div><div class="v">' +
+        (s.surgeEnabled ? 'ON — +' + (s.surgePercent != null ? s.surgePercent : 20) + '% (' + esc(s.peakStart || '19:00') + '–' + esc(s.peakEnd || '22:00') + ')' : 'Off') +
+        ' <button class="btn gold small" onclick="toggleShopSurge(\'' + s.id + '\', ' + (s.surgeEnabled ? 'false' : 'true') + ')">' +
+        (s.surgeEnabled ? 'Turn off' : 'Turn on') + '</button></div></div>' +
       '<div><div class="k">Average rating</div><div class="v">' + shopRating(s.id) + '</div></div>' +
       '<div><div class="k">State</div><div class="v">' + (s.active === false ? 'Removed by admin' : 'Active') +
         ' • ' + (s.open ? 'Open' : 'Closed') + ' • ' + (s.verified ? 'Verified' : 'Not verified') + '</div></div>' +
       '</div>';
+  }
+
+  function shopPeriodSales(shopId, from) {
+    return data.orders.filter(function (o) {
+      return o.shopId === shopId && o.status === 'Delivered' && deliveredAt(o) >= from;
+    }).reduce(function (sum, o) { return sum + totalOf(o); }, 0);
+  }
+  function shopPeriodOrders(shopId, from) {
+    return data.orders.filter(function (o) {
+      return o.shopId === shopId && tsOf(o) >= from && o.status !== 'Cancelled';
+    }).length;
   }
 
   function renderShops() {
@@ -935,6 +1039,14 @@
         : r.verified
           ? '<span class="badge ok">Verified rider</span>'
           : '<span class="badge app">Application — pending</span>';
+      var docsMissing = !r.cnicPhoto || !r.bikePhoto;
+      if (docsMissing && !r.blocked) statusBadge += ' <span class="badge grey">Documents missing</span>';
+      var rInfo = riderRatingInfo(u.phone);
+      var codList = codPendingFor(u.phone);
+      var codSum = codList.reduce(function (sum, o) { return sum + totalOf(o); }, 0);
+      var docsHtml = '<div class="muted">CNIC: ' + esc(r.cnicNumber || '—') + '</div>' +
+        (r.cnicPhoto ? '<img src="' + esc(r.cnicPhoto) + '" alt="CNIC photo" style="max-width:160px;border-radius:8px;margin-top:4px" />' : '') +
+        (r.bikePhoto ? '<img src="' + esc(r.bikePhoto) + '" alt="Bike photo" style="max-width:160px;border-radius:8px;margin-top:4px" />' : '');
       var actions = '<div class="btnrow">';
       if (r.blocked) {
         actions += '<button class="btn green small" onclick="restoreRider(\'' + esc(u.phone) + '\')">Restore</button>';
@@ -945,14 +1057,18 @@
         actions += '<button class="btn red small" onclick="removeRider(\'' + esc(u.phone) + '\')">Remove</button>';
       }
       actions += '</div>';
+      if (codList.length) {
+        actions = actions.replace('</div>',
+          '<button class="btn green small" onclick="markRiderCashSubmitted(\'' + esc(u.phone) + '\')">Cash submitted</button></div>');
+      }
       return '<tr' + (r.blocked ? ' class="removed"' : '') + '>' +
-        '<td><strong>' + esc(u.name) + '</strong><div class="muted">' + esc(AREAS[u.areaId] || u.areaId || '') + '</div></td>' +
+        '<td><strong>' + esc(u.name) + '</strong><div class="muted">' + esc(AREAS[u.areaId] || u.areaId || '') + '</div>' + docsHtml + '</td>' +
         '<td>' + phoneLinks(u.phone) + '</td>' +
         '<td>' + esc(r.bike || '—') + '</td>' +
         '<td><span class="badge ' + (r.online && !r.blocked ? 'ok' : 'grey') + '">' + (r.online && !r.blocked ? 'Online' : 'Offline') + '</span></td>' +
-        '<td>' + statusBadge + '</td>' +
+        '<td>' + statusBadge + (rInfo ? '<div class="muted">Rating ' + rInfo.avg.toFixed(1) + ' (' + rInfo.count + ')</div>' : '') + '</td>' +
         '<td>' + delivered.length + '</td>' +
-        '<td>' + rs(earnings) + '</td>' +
+        '<td>' + rs(earnings) + (codList.length ? '<div class="muted">COD to collect: ' + rs(codSum) + '</div>' : '') + '</td>' +
         '<td>' + actions + '</td></tr>';
     }).join('') : '<tr><td colspan="8" class="muted">No rider applications yet.</td></tr>';
   }
@@ -974,6 +1090,24 @@
         '<a class="btn green small" style="text-decoration:none" target="_blank" href="https://wa.me/' + wa + '">Reply on WhatsApp</a></div>';
     }).join('') : '<p class="muted">No support messages yet.</p>';
 
+    // Complaints (open first, newest first)
+    var complaints = data.complaints.slice().sort(function (a, b) {
+      var ao = a.status !== 'Resolved' ? 0 : 1, bo = b.status !== 'Resolved' ? 0 : 1;
+      return ao - bo || tsOf(b) - tsOf(a);
+    });
+    $('complaintsList').innerHTML = complaints.length ? complaints.map(function (c) {
+      var wa = String(c.customerPhone || '').replace(/[^0-9]/g, '');
+      return '<div class="card" style="margin-bottom:10px"><strong>' + esc(c.category) + '</strong> ' +
+        '<span class="badge ' + (c.status === 'Resolved' ? 'ok' : 'app') + '">' + esc(c.status || 'Open') + '</span>' +
+        '<div class="muted">Order #' + esc(c.orderNumber) + ' • ' + esc(c.shopName || shopName(c.shopId)) + ' • ' +
+        esc(c.customerName) + ' • ' + new Date(tsOf(c)).toLocaleString() + '</div>' +
+        '<p style="margin:8px 0">' + esc(c.text || '') + '</p>' +
+        '<div class="btnrow"><a class="btn green small" style="text-decoration:none" target="_blank" href="https://wa.me/' + wa + '">Reply on WhatsApp</a>' +
+        (c.status !== 'Resolved'
+          ? '<button class="btn ink small" onclick="resolveComplaint(\'' + c.id + '\')">Mark resolved</button>'
+          : '') + '</div></div>';
+    }).join('') : '<p class="muted">No complaints yet.</p>';
+
     // Ratings (newest first)
     var ratings = data.ratings.slice().sort(function (a, b) { return tsOf(b) - tsOf(a); });
     $('ratingsBody').innerHTML = ratings.length ? ratings.map(function (r) {
@@ -989,8 +1123,50 @@
       .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
   };
   window.setOrderStatus = function (orderId, status) {
-    db.collection('lfd_orders').doc(orderId).set({ status: status }, { merge: true })
+    var o = data.orders.filter(function (x) { return x.id === orderId; })[0];
+    var history = ((o && o.statusHistory) || []).concat([{ status: status, at: Date.now() }]);
+    db.collection('lfd_orders').doc(orderId).set({ status: status, statusHistory: history }, { merge: true })
       .catch(function () { alert('Could not update status. Check Firestore rules are published.'); renderOrders(); });
+  };
+  window.markRefunded = function (orderId) {
+    var note = prompt('Refund note (optional) — record only, money moves manually:', '');
+    if (note === null) return;
+    db.collection('lfd_orders').doc(orderId).set(
+      { refundStatus: 'Refunded', refundNote: note, refundedAt: Date.now() }, { merge: true })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.resolveComplaint = function (complaintId) {
+    db.collection('lfd_complaints').doc(complaintId).set(
+      { status: 'Resolved', resolvedAt: Date.now() }, { merge: true })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.toggleShopBusy = function (shopId, value) {
+    db.collection('lfd_shops').doc(shopId).set({ busyMode: !!value }, { merge: true })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.toggleShopSurge = function (shopId, value) {
+    db.collection('lfd_shops').doc(shopId).set({ surgeEnabled: !!value }, { merge: true })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.markRiderCashSubmitted = function (phone) {
+    var list = codPendingFor(phone);
+    if (!list.length) return;
+    if (!confirm('Mark COD cash submitted for ' + list.length + ' order(s)?')) return;
+    var now = Date.now();
+    list.forEach(function (o) {
+      db.collection('lfd_orders').doc(o.id).set({ cashSubmittedAt: now }, { merge: true });
+    });
+  };
+  window.saveAppUpdate = function () {
+    var payload = {
+      latestVersion: $('appLatestVersion').value.trim(),
+      updateUrl: $('appUpdateUrl').value.trim(),
+      message: $('appUpdateMessage').value.trim(),
+      updatedAt: Date.now()
+    };
+    db.collection('lfd_meta').doc('app').set(payload, { merge: true })
+      .then(function () { $('appUpdateSaved').textContent = 'Saved — apps will show the update banner.'; })
+      .catch(function () { alert('Could not save. Check Firestore rules are published.'); });
   };
   window.toggleVerified = function (shopId, value) {
     db.collection('lfd_shops').doc(shopId).set({ verified: !!value }, { merge: true })
