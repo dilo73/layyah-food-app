@@ -14,9 +14,10 @@ const base = require('./app.json').expo;
 
 module.exports = () => {
   const config = { ...base };
+  config.android = { ...(base.android || {}), versionCode: 2 };
   if (fs.existsSync('./google-services.json')) {
     config.android = {
-      ...(base.android || {}),
+      ...config.android,
       googleServicesFile: './google-services.json',
     };
     config.plugins = [...(base.plugins || []), '@react-native-firebase/app'];

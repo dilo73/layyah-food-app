@@ -18,6 +18,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
+import * as ImagePicker from 'expo-image-picker';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 // Real SMS OTP uses @react-native-firebase/auth (see lib/auth.js); no
@@ -31,22 +35,38 @@ import {
   verifyOtp,
 } from './lib/auth';
 import {
+  APP_VERSION,
   AREAS,
+  CANCEL_REASONS,
   CATEGORIES,
+  COMPLAINT_CATEGORIES,
+  DEFAULT_UPDATE_URL,
   ORDER_STEPS,
   PAYMENT_ACCOUNT,
   PAYMENT_METHODS,
   PHOTOS,
+  REJECT_REASONS,
   SUPPORT_NUMBER,
+  SUPPORT_WHATSAPP,
   areaById,
-  deliveryFee,
+  deliveredAt,
+  discountedPrice,
   distanceKm,
-  etaMinutes,
+  etaForShop,
+  feeBreakdown,
+  isNewerVersion,
+  isPeakNow,
+  isShopOpenNow,
   itemPhoto,
+  minsToTime,
   newId,
   rs,
+  shopClosedText,
+  shopCoords,
+  shopDefaults,
   shopPhoto,
   shopRatingInfo,
+  timeToMins,
 } from './lib/data';
 import { COLLECTIONS, removeDoc, subscribeCloud, syncDiff } from './lib/cloud';
 
@@ -74,6 +94,8 @@ function freshDb() {
     menu: [],
     orders: [],
     ratings: [], // {id, orderId, shopId, customerPhone, customerName, stars, text, at}
+    complaints: [], // {id, orderId, shopId, customerPhone, customerName, category, text, status, at}
+    appMeta: null, // lfd_meta/app: {latestVersion, updateUrl, message}
     favourites: {}, // phone -> [shopId]
     addresses: {}, // phone -> [{id,label,text,areaId}]
     supportNumber: SUPPORT_NUMBER,
@@ -91,6 +113,8 @@ function normalizeDb(db) {
     shops: (db.shops || []).filter((sh) => !sh.demo),
     menu: (db.menu || []).filter((i) => !demoIds.includes(i.shopId)),
     ratings: db.ratings || [],
+    complaints: db.complaints || [],
+    appMeta: db.appMeta || null,
     supportNumber: db.supportNumber || SUPPORT_NUMBER,
     demoRemoved: true,
   };
@@ -199,6 +223,100 @@ function timeAgo(ts) {
   return Math.round(min / 60) + ' hr ago';
 }
 
+// Pick a photo, shrink it, and return a base64 data URI (max ~180 KB).
+// Returns null when cancelled; alerts and returns null when too large.
+async function pickPhotoBase64() {
+  try {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (perm.status !== 'granted') {
+      Alert.alert('Photos off', 'Photo permission was not granted.');
+      return null;
+    }
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      quality: 0.7,
+    });
+    if (res.canceled || !res.assets || !res.assets[0]) return null;
+    const asset = res.assets[0];
+    const actions = asset.width > 800 ? [{ resize: { width: 800 } }] : [];
+    const out = await manipulateAsync(asset.uri, actions, {
+      compress: 0.6,
+      format: SaveFormat.JPEG,
+      base64: true,
+    });
+    const bytes = Math.round(((out.base64 || '').length * 3) / 4);
+    if (bytes > 180 * 1024) {
+      Alert.alert('Photo too large', 'This photo is still too large after compression. Please pick a smaller photo.');
+      return null;
+    }
+    return 'data:image/jpeg;base64,' + out.base64;
+  } catch (e) {
+    Alert.alert('Photo unavailable', 'Could not read that photo. Please try another one.');
+    return null;
+  }
+}
+
+function photoUri(photo) {
+  return photo ? { uri: photo } : null;
+}
+
+// Local notifications (work without FCM). Real remote push is added later
+// once Firebase Cloud Messaging is configured; nothing here may crash in
+// demo mode or without google-services.json.
+try {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldPlaySound: false,
+      shouldSetBadge: false,
+    }),
+  });
+} catch (e) {}
+
+async function notifyLocal(title, body) {
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: { title, body },
+      trigger: null,
+    });
+  } catch (e) {}
+}
+
+async function registerPushToken() {
+  try {
+    const perm = await Notifications.requestPermissionsAsync();
+    if (perm.status !== 'granted') return null;
+    const projectId =
+      (Constants.expoConfig && Constants.expoConfig.extra && Constants.expoConfig.extra.eas &&
+        Constants.expoConfig.extra.eas.projectId) || undefined;
+    const token = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined
+    );
+    return token && token.data ? token.data : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function fmtDateTime(ts) {
+  return ts ? new Date(ts).toLocaleString() : '';
+}
+
+function fmtTime(ts) {
+  return ts ? new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+/** Start-of-period timestamps for Today / Week (Mon) / Month stats. */
+function periodStarts() {
+  const now = new Date();
+  const day = new Date(now); day.setHours(0, 0, 0, 0);
+  const week = new Date(day);
+  week.setDate(week.getDate() - ((week.getDay() + 6) % 7));
+  const month = new Date(now.getFullYear(), now.getMonth(), 1);
+  return { day: day.getTime(), week: week.getTime(), month: month.getTime() };
+}
+
 function Header({ title, subtitle, right }) {
   return (
     <View style={s.header}>
@@ -236,6 +354,7 @@ function AuthScreen({ db, setDb, onLogin }) {
   const [shopArea, setShopArea] = useState('layyah-city');
   const [shopAddress, setShopAddress] = useState('');
   const [bike, setBike] = useState('');
+  const [cnic, setCnic] = useState('');
   const [area, setArea] = useState('layyah-city');
   const [resendIn, setResendIn] = useState(0);
 
@@ -302,13 +421,17 @@ function AuthScreen({ db, setDb, onLogin }) {
         address: shopAddress.trim() || areaById(shopArea).name,
         rating: 5.0, open: true, active: true, minOrder: 200, baseFee: 100, radiusKm: 8, verified: false,
         tagline: 'New shop on Layyah Food Delivery',
+        ...shopDefaults(),
       };
       next.shops = [...db.shops, shop];
       user.shopId = shop.id;
     }
     if (role === 'rider') {
       if (!bike.trim()) return Alert.alert('Bike number required', 'Please enter your bike number.');
-      user.rider = { bike: bike.trim().toUpperCase(), online: false, verified: false, blocked: false, earnings: 0 };
+      user.rider = {
+        bike: bike.trim().toUpperCase(), online: false, verified: false, blocked: false, earnings: 0,
+        cnicNumber: cnic.trim(), cnicPhoto: '', bikePhoto: '',
+      };
     }
     next.users[fullPhone] = user;
     setDb(next);
@@ -410,7 +533,11 @@ function AuthScreen({ db, setDb, onLogin }) {
                 </>
               )}
               {role === 'rider' && (
-                <Field label="Bike number" placeholder="e.g. LYK 1234" value={bike} onChangeText={setBike} autoCapitalize="characters" />
+                <>
+                  <Field label="Bike number" placeholder="e.g. LYK 1234" value={bike} onChangeText={setBike} autoCapitalize="characters" />
+                  <Field label="CNIC number (optional now, needed for verification)" placeholder="e.g. 32103-1234567-1" value={cnic} onChangeText={setCnic} keyboardType="number-pad" />
+                  <Text style={[s.meta, { marginBottom: 12 }]}>You can upload CNIC and bike photos after login, from your rider dashboard.</Text>
+                </>
               )}
               <Btn title="Create account" onPress={completeProfile} icon="rocket-outline" />
             </>
@@ -425,12 +552,13 @@ function AuthScreen({ db, setDb, onLogin }) {
 // ───────────────────────────── Customer ─────────────────────────────
 
 function ShopCard({ shop, km, isFav, ratingInfo, onPress, onFav }) {
-  const fee = deliveryFee(shop.baseFee, km);
-  const eta = etaMinutes(km);
+  const fee = feeBreakdown(shop, km).total;
+  const eta = etaForShop(shop, km);
   const tooFar = km > (shop.radiusKm || 8);
+  const openNow = isShopOpenNow(shop);
   const info = ratingInfo || { avg: shop.rating || 0, count: 0 };
   return (
-    <Pressable onPress={onPress} style={[s.shopCard, (!shop.open || tooFar) && { opacity: 0.65 }]}>
+    <Pressable onPress={onPress} style={[s.shopCard, (!openNow || tooFar) && { opacity: 0.65 }]}>
       <Image source={{ uri: shopPhoto(shop) }} style={s.shopThumb} resizeMode="cover" />
       <View style={{ flex: 1 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -450,8 +578,17 @@ function ShopCard({ shop, km, isFav, ratingInfo, onPress, onFav }) {
           <Text style={s.meta}>  •  {km.toFixed(1)} km  •  {eta} min  •  Fee {rs(fee)}</Text>
         </View>
         <Text style={[s.meta, { marginTop: 2 }]}>
-          {shop.open ? (tooFar ? 'Outside delivery radius' : 'Open now') : 'Closed'}  •  Min order {rs(shop.minOrder)}
+          {openNow ? (tooFar ? 'Outside delivery radius' : 'Open now') : shopClosedText(shop)}  •  Min order {rs(shop.minOrder)}
         </Text>
+        {shop.busyMode ? (
+          <Text style={{ color: '#8A6D1F', fontSize: 12, fontWeight: '800', marginTop: 2 }}>Busy — orders may take a little longer</Text>
+        ) : null}
+        {shop.offerText ? (
+          <Text style={{ color: C.green, fontSize: 12, fontWeight: '800', marginTop: 2 }}>{shop.offerText}</Text>
+        ) : null}
+        {isPeakNow(shop) ? (
+          <Text style={{ color: C.brand, fontSize: 12, fontWeight: '700', marginTop: 2 }}>Peak time — delivery fee is higher right now</Text>
+        ) : null}
       </View>
       <Pressable onPress={onFav} hitSlop={10} style={{ padding: 4 }}>
         <Ionicons name={isFav ? 'heart' : 'heart-outline'} size={22} color={isFav ? C.brand : C.muted} />
@@ -460,12 +597,23 @@ function ShopCard({ shop, km, isFav, ratingInfo, onPress, onFav }) {
   );
 }
 
-function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cloudOk, onRegisterShop }) {
+const PRICE_FILTERS = [
+  { id: 'all', label: 'All prices', test: () => true },
+  { id: 'u300', label: 'Under Rs 300', test: (p) => p < 300 },
+  { id: '300-600', label: 'Rs 300–600', test: (p) => p >= 300 && p <= 600 },
+  { id: 'a600', label: 'Above Rs 600', test: (p) => p > 600 },
+];
+
+function CustomerHome({ db, user, custArea, setCustArea, custCoords, setCustCoords, openShop, toggleFav, cloudOk, onRegisterShop }) {
   const [cat, setCat] = useState('all');
   const [query, setQuery] = useState('');
   const [gpsBusy, setGpsBusy] = useState(false);
+  const [sortBy, setSortBy] = useState('nearest'); // nearest | rated | fastest
+  const [priceFilter, setPriceFilter] = useState('all');
   const favs = db.favourites[user.phone] || [];
   const myArea = areaById(custArea);
+  const myPos = custCoords || myArea;
+  const priceTest = (PRICE_FILTERS.find((f) => f.id === priceFilter) || PRICE_FILTERS[0]).test;
 
   async function useGps() {
     setGpsBusy(true);
@@ -477,26 +625,47 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
         return;
       }
       const pos = await Location.getCurrentPositionAsync({});
+      const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      setCustCoords(coords);
       let best = AREAS[0];
       let bestKm = Infinity;
       AREAS.forEach((a) => {
-        const km = distanceKm({ lat: pos.coords.latitude, lng: pos.coords.longitude }, a);
+        const km = distanceKm(coords, a);
         if (km < bestKm) { bestKm = km; best = a; }
       });
       setCustArea(best.id);
-      Alert.alert('Location set', 'Nearest area selected: ' + best.name);
+      Alert.alert('Location set', 'Nearest shops first, from your GPS location (' + best.name + ').');
     } catch (e) {
       Alert.alert('Location unavailable', 'Could not read GPS. Please pick your area manually.');
     }
     setGpsBusy(false);
   }
 
+  const q = query.trim().toLowerCase();
   const shops = db.shops
     .filter((sh) => sh.active !== false) // admin-removed shops never show to customers
     .filter((sh) => cat === 'all' || sh.category === cat)
-    .filter((sh) => !query || sh.name.toLowerCase().includes(query.toLowerCase()))
-    .map((sh) => ({ shop: sh, km: distanceKm(myArea, areaById(sh.areaId)) }))
-    .sort((a, b) => a.km - b.km);
+    .filter((sh) => !q || sh.name.toLowerCase().includes(q) || (sh.tagline || '').toLowerCase().includes(q))
+    .map((sh) => {
+      const km = distanceKm(myPos, shopCoords(sh));
+      return { shop: sh, km, eta: etaForShop(sh, km), info: shopRatingInfo(db.ratings, sh) };
+    })
+    .sort((a, b) => {
+      if (sortBy === 'rated') return b.info.avg - a.info.avg || a.km - b.km;
+      if (sortBy === 'fastest') return a.eta - b.eta || a.km - b.km;
+      return a.km - b.km; // nearest first (default)
+    });
+
+  // Menu items matching the search text + price filter (tap → open its shop).
+  const matchingItems = q
+    ? db.menu
+        .filter((i) => !i.deleted && i.available !== false)
+        .filter((i) => i.name.toLowerCase().includes(q) || (i.desc || '').toLowerCase().includes(q))
+        .filter((i) => priceTest(discountedPrice(i)))
+        .map((i) => ({ item: i, shop: db.shops.find((sh) => sh.id === i.shopId && sh.active !== false) }))
+        .filter((x) => x.shop)
+        .slice(0, 12)
+    : [];
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110 }}>
@@ -519,7 +688,7 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
       {!cloudOk ? (
         <View style={s.warnBanner}>
           <Ionicons name="cloud-offline-outline" size={16} color="#8A6D1F" />
-          <Text style={s.warnText}>Cloud sync is off right now — the app is working on this phone only. Orders will sync when the connection is fixed.</Text>
+          <Text style={s.warnText}>Offline — showing saved menu. Orders will sync when the connection returns.</Text>
         </View>
       ) : null}
 
@@ -534,11 +703,39 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="Search restaurants and shops"
+          placeholder="Search shops or dishes (e.g. biryani)"
           placeholderTextColor="#B79BA0"
           style={{ flex: 1, marginLeft: 8, color: C.ink }}
         />
       </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 4 }}>
+        <Chip title="Nearest" icon="location-outline" active={sortBy === 'nearest'} onPress={() => setSortBy('nearest')} />
+        <Chip title="Top rated" icon="star-outline" active={sortBy === 'rated'} onPress={() => setSortBy('rated')} />
+        <Chip title="Fastest" icon="flash-outline" active={sortBy === 'fastest'} onPress={() => setSortBy('fastest')} />
+      </ScrollView>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+        {PRICE_FILTERS.map((f) => (
+          <Chip key={f.id} title={f.label} active={priceFilter === f.id} onPress={() => setPriceFilter(f.id)} />
+        ))}
+      </ScrollView>
+
+      {matchingItems.length > 0 ? (
+        <>
+          <Text style={s.section}>Dishes matching “{query.trim()}”</Text>
+          {matchingItems.map(({ item, shop }) => (
+            <Pressable key={item.id} onPress={() => openShop(shop)} style={s.menuRow}>
+              <Image source={{ uri: itemPhoto(item) }} style={s.menuThumb} resizeMode="cover" />
+              <View style={{ flex: 1 }}>
+                <Text style={s.menuName}>{item.name}</Text>
+                <Text style={s.shopTag}>{shop.name}  •  {distanceKm(myPos, shopCoords(shop)).toFixed(1)} km  •  {etaForShop(shop, distanceKm(myPos, shopCoords(shop)))} min</Text>
+                <Text style={s.price}>{rs(discountedPrice(item))}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={C.muted} />
+            </Pressable>
+          ))}
+        </>
+      ) : null}
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 12 }}>
         <Pressable onPress={() => setCat('all')} style={[s.catCard, cat === 'all' && s.catCardActive]}>
@@ -576,13 +773,13 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
           <Empty icon="storefront-outline" title="No shops found" sub="Try another category or area." />
         )
       ) : (
-        shops.map(({ shop, km }) => (
+        shops.map(({ shop, km, info }) => (
           <ShopCard
             key={shop.id}
             shop={shop}
             km={km}
             isFav={favs.includes(shop.id)}
-            ratingInfo={shopRatingInfo(db.ratings, shop)}
+            ratingInfo={info}
             onPress={() => openShop(shop)}
             onFav={() => toggleFav(shop.id)}
           />
@@ -592,10 +789,14 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
   );
 }
 
-function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
-  const km = distanceKm(areaById(custArea), areaById(shop.areaId));
-  const fee = deliveryFee(shop.baseFee, km);
-  const items = db.menu.filter((i) => i.shopId === shop.id && !i.deleted);
+function ShopDetail({ db, shop, custArea, custCoords, cart, setCart, goBack, goCart }) {
+  const [priceFilter, setPriceFilter] = useState('all');
+  const priceTest = (PRICE_FILTERS.find((f) => f.id === priceFilter) || PRICE_FILTERS[0]).test;
+  const km = distanceKm(custCoords || areaById(custArea), shopCoords(shop));
+  const fee = feeBreakdown(shop, km).total;
+  const openNow = isShopOpenNow(shop);
+  const allItems = db.menu.filter((i) => i.shopId === shop.id && !i.deleted);
+  const items = allItems.filter((i) => priceTest(discountedPrice(i)));
   const info = shopRatingInfo(db.ratings, shop);
   const reviews = (db.ratings || [])
     .filter((r) => r.shopId === shop.id)
@@ -603,7 +804,7 @@ function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
     .reverse()
     .slice(0, 10);
   const count = Object.values(cart).reduce((a, b) => a + b, 0);
-  const subtotal = items.reduce((sum, i) => sum + (cart[i.id] || 0) * i.price, 0);
+  const subtotal = allItems.reduce((sum, i) => sum + (cart[i.id] || 0) * discountedPrice(i), 0);
 
   function setQty(item, delta) {
     const next = { ...cart };
@@ -626,9 +827,22 @@ function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
             <Text style={s.heroTitle}>{shop.name}</Text>
             <Text style={s.heroSub}>{shop.tagline}</Text>
             <Text style={[s.heroSub, { marginTop: 6 }]}>
-              {shop.address}  •  {km.toFixed(1)} km  •  {etaMinutes(km)} min  •  Delivery {rs(fee)}
+              {shop.address}  •  {km.toFixed(1)} km  •  {etaForShop(shop, km)} min  •  Delivery {rs(fee)}
             </Text>
-            <Text style={s.heroSub}>Minimum order {rs(shop.minOrder)}  •  {shop.open ? 'Open now' : 'Closed'}</Text>
+            <Text style={s.heroSub}>
+              Minimum order {rs(shop.minOrder)}  •  {openNow ? 'Open now' : shopClosedText(shop)}  •  Hours {shop.openTime || '09:00'}–{shop.closeTime || '23:00'}
+            </Text>
+            {shop.busyMode ? (
+              <Text style={{ color: '#8A6D1F', fontWeight: '800', marginTop: 4 }}>Busy right now — delivery may take a little longer.</Text>
+            ) : null}
+            {shop.offerText ? (
+              <Text style={{ color: C.green, fontWeight: '800', marginTop: 4 }}>{shop.offerText}</Text>
+            ) : null}
+            {!openNow ? (
+              <Text style={{ color: C.red, fontWeight: '800', marginTop: 4 }}>
+                This shop is closed right now. You can browse the menu, but ordering opens at {shop.openTime || '09:00'}.
+              </Text>
+            ) : null}
             <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
               {info.count > 0 ? (
                 <>
@@ -644,25 +858,54 @@ function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
           </View>
         </View>
         <Text style={s.section}>Menu</Text>
-        {items.length === 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+          {PRICE_FILTERS.map((f) => (
+            <Chip key={f.id} title={f.label} active={priceFilter === f.id} onPress={() => setPriceFilter(f.id)} />
+          ))}
+        </ScrollView>
+        {allItems.length === 0 ? (
           <Empty icon="restaurant-outline" title="Menu coming soon" sub="This shop has not added items yet." />
+        ) : items.length === 0 ? (
+          <Empty icon="pricetag-outline" title="Nothing in this price range" sub="Try another price filter." />
         ) : (
-          items.map((item) => (
+          items.map((item) => {
+            const disc = discountedPrice(item);
+            const hasDisc = disc < item.price;
+            return (
             <View key={item.id} style={s.menuRow}>
               <Image source={{ uri: itemPhoto(item) }} style={s.menuThumb} resizeMode="cover" />
               <View style={{ flex: 1 }}>
                 <Text style={s.menuName}>{item.name}{item.popular ? '  ★' : ''}</Text>
                 <Text style={s.shopTag}>{item.desc}</Text>
-                <Text style={s.price}>{rs(item.price)}</Text>
+                {hasDisc ? (
+                  <Text style={{ marginTop: 4 }}>
+                    <Text style={{ color: C.muted, textDecorationLine: 'line-through' }}>{rs(item.price)}</Text>
+                    <Text style={{ color: C.brand, fontWeight: '800' }}>  {rs(disc)}</Text>
+                    <Text style={{ color: C.green, fontWeight: '800', fontSize: 12 }}>  {item.discountPercent}% OFF</Text>
+                  </Text>
+                ) : (
+                  <Text style={s.price}>{rs(item.price)}</Text>
+                )}
                 {!item.available ? <Text style={{ color: C.red, fontSize: 12, fontWeight: '700' }}>Unavailable</Text> : null}
               </View>
               <View style={s.qtyBox}>
                 <Pressable onPress={() => setQty(item, -1)} style={s.qtyBtn}><Text style={s.qtyBtnText}>−</Text></Pressable>
                 <Text style={s.qtyNum}>{cart[item.id] || 0}</Text>
-                <Pressable onPress={() => item.available && shop.open && setQty(item, 1)} style={s.qtyBtn}><Text style={s.qtyBtnText}>+</Text></Pressable>
+                <Pressable
+                  onPress={() => {
+                    if (!item.available) return;
+                    if (!openNow) {
+                      Alert.alert('Shop closed', 'This shop is closed right now. Ordering opens at ' + (shop.openTime || '09:00') + '.');
+                      return;
+                    }
+                    setQty(item, 1);
+                  }}
+                  style={s.qtyBtn}
+                ><Text style={s.qtyBtnText}>+</Text></Pressable>
               </View>
             </View>
-          ))
+            );
+          })
         )}
 
         <Text style={s.section}>Customer reviews</Text>
@@ -694,23 +937,53 @@ function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
   );
 }
 
-function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack }) {
+function Checkout({ db, user, shop, custArea, custCoords, cart, setCart, placeOrder, goBack }) {
   const [payment, setPayment] = useState('cash');
   const [txnId, setTxnId] = useState('');
   const [addressText, setAddressText] = useState('');
   const [note, setNote] = useState('');
   const [dropCoords, setDropCoords] = useState(null);
   const [gpsBusy, setGpsBusy] = useState(false);
+  const [when, setWhen] = useState('now'); // now | later
+  const [schedDay, setSchedDay] = useState(0); // 0 = today, 1 = tomorrow
+  const [schedMins, setSchedMins] = useState(null);
   const saved = db.addresses[user.phone] || [];
-  const km = distanceKm(areaById(custArea), areaById(shop.areaId));
-  const fee = deliveryFee(shop.baseFee, km);
+  const km = distanceKm(custCoords || areaById(custArea), shopCoords(shop));
+  const fees = feeBreakdown(shop, km);
+  const fee = fees.total;
+  const openNow = isShopOpenNow(shop);
   const lines = db.menu
     .filter((i) => i.shopId === shop.id && !i.deleted && cart[i.id])
     .map((i) => ({ item: i, qty: cart[i.id] }));
-  const subtotal = lines.reduce((s2, l) => s2 + l.item.price * l.qty, 0);
+  const subtotal = lines.reduce((s2, l) => s2 + discountedPrice(l.item) * l.qty, 0);
   const total = subtotal + fee;
   const belowMin = subtotal < shop.minOrder;
   const needsTxn = payment !== 'cash';
+
+  // Scheduled-order slots: every 30 min inside shop hours.
+  const slotMins = (() => {
+    const start = timeToMins(shop.openTime || '09:00');
+    const end = timeToMins(shop.closeTime || '23:00');
+    const out = [];
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const ranges = end > start ? [[start, end]] : [[start, 1440], [0, end]]; // overnight hours
+    ranges.forEach(([a, b]) => {
+      for (let m = a; m < b; m += 30) {
+        if (schedDay === 0 && m <= nowMins + 30) continue; // at least 30 min ahead today
+        out.push(m);
+      }
+    });
+    return out;
+  })();
+  const scheduledFor = when === 'later' && schedMins != null
+    ? (() => {
+        const d = new Date();
+        d.setDate(d.getDate() + schedDay);
+        d.setHours(Math.floor(schedMins / 60), schedMins % 60, 0, 0);
+        return d.getTime();
+      })()
+    : null;
 
   async function captureGps() {
     setGpsBusy(true);
@@ -741,10 +1014,13 @@ function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack 
         {lines.map(({ item, qty }) => (
           <View key={item.id} style={s.lineRow}>
             <Text style={{ flex: 1, color: C.ink }}>{item.name} × {qty}</Text>
-            <Text style={{ fontWeight: '700', color: C.ink }}>{rs(item.price * qty)}</Text>
+            <Text style={{ fontWeight: '700', color: C.ink }}>{rs(discountedPrice(item) * qty)}</Text>
           </View>
         ))}
-        <View style={s.lineRow}><Text style={{ flex: 1, color: C.muted }}>Delivery fee ({km.toFixed(1)} km)</Text><Text>{rs(fee)}</Text></View>
+        <View style={s.lineRow}><Text style={{ flex: 1, color: C.muted }}>Delivery fee ({km.toFixed(1)} km)</Text><Text>{rs(fees.base)}</Text></View>
+        {fees.surge > 0 ? (
+          <View style={s.lineRow}><Text style={{ flex: 1, color: C.brand }}>Peak time fee</Text><Text style={{ color: C.brand }}>{rs(fees.surge)}</Text></View>
+        ) : null}
         <View style={[s.lineRow, { borderTopWidth: 1, borderTopColor: C.line, paddingTop: 8 }]}>
           <Text style={{ flex: 1, fontWeight: '800', color: C.ink }}>Total</Text>
           <Text style={{ fontWeight: '800', color: C.brand, fontSize: 17 }}>{rs(total)}</Text>
@@ -758,13 +1034,55 @@ function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack 
 
       <Text style={s.section}>Delivery address</Text>
       {saved.map((a) => (
-        <Pressable key={a.id} onPress={() => setAddressText(a.text)} style={s.savedAddr}>
+        <Pressable
+          key={a.id}
+          onPress={() => {
+            setAddressText(a.text);
+            if (a.lat != null && a.lng != null) setDropCoords({ lat: a.lat, lng: a.lng });
+          }}
+          style={s.savedAddr}
+        >
           <Ionicons name="home-outline" size={16} color={C.brand} />
           <Text style={{ marginLeft: 8, color: C.ink }}>{a.label}: {a.text}</Text>
         </Pressable>
       ))}
       <Field label="Address (house / street / mohalla)" placeholder="e.g. House 12, Street 3, Near Jamia Masjid" value={addressText} onChangeText={setAddressText} />
-      <Text style={[s.meta, { marginBottom: 8 }]}>Area: {areaById(custArea).name}  •  Estimated delivery {etaMinutes(km)} min</Text>
+      <Text style={[s.meta, { marginBottom: 8 }]}>Area: {areaById(custArea).name}  •  Estimated delivery {etaForShop(shop, km)} min</Text>
+
+      <Text style={s.section}>Delivery time</Text>
+      <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+        <Chip title="Order now" icon="flash-outline" active={when === 'now'} onPress={() => setWhen('now')} />
+        <Chip title="Order for later" icon="time-outline" active={when === 'later'} onPress={() => setWhen('later')} />
+      </View>
+      {when === 'later' ? (
+        <View style={s.card}>
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+            <Chip title="Today" active={schedDay === 0} onPress={() => { setSchedDay(0); setSchedMins(null); }} />
+            <Chip title="Tomorrow" active={schedDay === 1} onPress={() => { setSchedDay(1); setSchedMins(null); }} />
+          </View>
+          {slotMins.length === 0 ? (
+            <Text style={s.meta}>No time slots left today — please choose Tomorrow.</Text>
+          ) : (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {slotMins.map((m) => (
+                <Chip key={m} title={minsToTime(m)} active={schedMins === m} onPress={() => setSchedMins(m)} />
+              ))}
+            </ScrollView>
+          )}
+          {scheduledFor ? (
+            <Text style={{ color: C.green, fontWeight: '700', marginTop: 8 }}>
+              Scheduled for {fmtDateTime(scheduledFor)}
+            </Text>
+          ) : (
+            <Text style={[s.meta, { marginTop: 8 }]}>Pick a time slot above.</Text>
+          )}
+        </View>
+      ) : null}
+      {!openNow && when === 'now' ? (
+        <Text style={{ color: C.red, fontWeight: '700', marginBottom: 8 }}>
+          This shop is closed right now (opens at {shop.openTime || '09:00'}). You can place a scheduled order for later instead.
+        </Text>
+      ) : null}
       <Btn
         title={dropCoords ? 'GPS drop point captured ✓' : gpsBusy ? 'Reading GPS…' : 'Use my GPS location (exact drop point)'}
         icon="navigate-outline"
@@ -807,24 +1125,39 @@ function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack 
       )}
 
       <Btn
-        title="Place order"
+        title={when === 'later' ? 'Place scheduled order' : 'Place order'}
         icon="bag-check-outline"
-        disabled={belowMin || lines.length === 0 || (needsTxn && !txnId.trim())}
+        disabled={
+          belowMin || lines.length === 0 || (needsTxn && !txnId.trim()) ||
+          (when === 'now' && !openNow) || (when === 'later' && !scheduledFor)
+        }
         onPress={() => {
           if (!addressText.trim()) return Alert.alert('Address required', 'Please enter your delivery address.');
           if (needsTxn && !txnId.trim()) {
             return Alert.alert('Transaction ID required', 'Please enter the transaction ID of your payment.');
           }
+          if (when === 'now' && !openNow) {
+            return Alert.alert('Shop closed', 'This shop is closed right now. Please choose "Order for later".');
+          }
+          if (when === 'later' && !scheduledFor) {
+            return Alert.alert('Pick a time', 'Please pick a delivery time slot.');
+          }
           placeOrder({
             shopId: shop.id,
-            lines: lines.map((l) => ({ itemId: l.item.id, name: l.item.name, price: l.item.price, qty: l.qty })),
-            subtotal, fee, total, payment,
+            lines: lines.map((l) => ({
+              itemId: l.item.id, name: l.item.name,
+              price: discountedPrice(l.item), originalPrice: l.item.price, qty: l.qty,
+            })),
+            subtotal, fee, surgeFee: fees.surge, total, payment,
             paymentMethod: payment,
             paymentTxnId: needsTxn ? txnId.trim() : '',
             paymentStatus: needsTxn ? 'pending_verification' : 'cod',
             dropLat: dropCoords ? dropCoords.lat : null,
             dropLng: dropCoords ? dropCoords.lng : null,
             address: addressText.trim(), areaId: custArea, note: note.trim(),
+            scheduledFor: when === 'later' ? scheduledFor : null,
+            etaMins: etaForShop(shop, km),
+            distanceKm: Math.round(km * 10) / 10,
           });
           setCart({});
         }}
@@ -921,11 +1254,38 @@ function LiveMap({ order, db }) {
 }
 
 function TrackingView({ order, db }) {
+  const terminal = order.status === 'Cancelled' || order.status === 'Rejected';
   const stepIdx = Math.max(0, ORDER_STEPS.indexOf(order.status));
   const riderUser = order.riderPhone ? db.users[order.riderPhone] : null;
   const showMap = order.status === 'On the way' || !!order.riderLocation;
+  const hist = {};
+  (order.statusHistory || []).forEach((h) => { hist[h.status] = h.at; });
+  if (!hist.Placed && order.createdAt) hist.Placed = order.createdAt;
+  const riderRatingInfo = (() => {
+    if (!order.riderPhone) return null;
+    const rated = db.orders.filter((o) => o.riderPhone === order.riderPhone && o.riderRating);
+    if (!rated.length) return null;
+    const avg = rated.reduce((a, o) => a + o.riderRating, 0) / rated.length;
+    return { avg: Math.round(avg * 10) / 10, count: rated.length };
+  })();
   return (
     <View>
+      {order.scheduledFor && order.status !== 'Delivered' && !terminal ? (
+        <View style={[s.warnBanner, { marginTop: 0, marginBottom: 8 }]}>
+          <Ionicons name="time-outline" size={16} color="#8A6D1F" />
+          <Text style={s.warnText}>Scheduled order — delivery at {fmtDateTime(order.scheduledFor)}</Text>
+        </View>
+      ) : null}
+      {terminal ? (
+        <View style={[s.warnBanner, { marginTop: 0, marginBottom: 8 }]}>
+          <Ionicons name="close-circle-outline" size={16} color={C.red} />
+          <Text style={[s.warnText, { color: C.red }]}>
+            {order.status === 'Cancelled' ? 'Order cancelled' : 'Order rejected by shop'}
+            {order.cancelReason ? ' — ' + order.cancelReason : ''}
+            {order.rejectReason ? ' — ' + order.rejectReason : ''}
+          </Text>
+        </View>
+      ) : (
       <View style={s.trackBar}>
         {ORDER_STEPS.map((st, i) => (
           <View key={st} style={{ flex: 1, alignItems: 'center' }}>
@@ -937,9 +1297,14 @@ function TrackingView({ order, db }) {
               />
             </View>
             <Text style={[s.trackLabel, i <= stepIdx && { color: C.brand, fontWeight: '800' }]}>{st}</Text>
+            {hist[st] ? <Text style={[s.trackLabel, { fontSize: 8 }]}>{fmtTime(hist[st])}</Text> : null}
           </View>
         ))}
       </View>
+      )}
+      {!terminal && order.status !== 'Delivered' && order.etaMins ? (
+        <Text style={[s.meta, { marginBottom: 6 }]}>Estimated delivery time: about {order.etaMins} min from order time</Text>
+      ) : null}
       {showMap ? (
         <LiveMap order={order} db={db} />
       ) : order.status !== 'Delivered' && order.status !== 'Rejected' ? (
@@ -957,6 +1322,9 @@ function TrackingView({ order, db }) {
               {riderUser.name} {riderUser.rider?.verified ? '✓ Verified' : ''}
             </Text>
             <Text style={s.meta}>Bike {riderUser.rider?.bike || '—'}  •  {riderUser.phone}</Text>
+            {riderRatingInfo ? (
+              <Text style={s.meta}>Rider rating {riderRatingInfo.avg.toFixed(1)} ({riderRatingInfo.count})</Text>
+            ) : null}
           </View>
           <Pressable onPress={() => Linking.openURL('tel:' + riderUser.phone)} style={s.callBtn}>
             <Ionicons name="call" size={17} color="#fff" />
@@ -978,14 +1346,49 @@ function paymentStatusText(o) {
   return 'Pay cash on delivery';
 }
 
+function receiptText(order) {
+  const lines = (order.lines || [])
+    .map((l) => l.name + ' x' + l.qty + ' = ' + rs((l.price || 0) * (l.qty || 0)))
+    .join('\n');
+  return (
+    'Layyah Food Delivery — Receipt\n' +
+    'Order #' + order.number + ' • ' + order.shopName + '\n' +
+    lines + '\n' +
+    'Subtotal: ' + rs(order.subtotal) + '\n' +
+    'Delivery fee: ' + rs(order.fee) + '\n' +
+    'Total: ' + rs(order.total) + '\n' +
+    'Payment: ' + ((PAYMENT_METHODS.find((x) => x.id === (order.paymentMethod || order.payment)) || {}).name || order.payment || '') + '\n' +
+    (order.etaMins ? 'Estimated delivery: about ' + order.etaMins + ' min\n' : '') +
+    'Status: ' + order.status
+  );
+}
+
+function shareReceiptWhatsApp(order) {
+  Linking.openURL('https://wa.me/?text=' + encodeURIComponent(receiptText(order)));
+}
+
+function sendReceiptToSupport(order) {
+  Linking.openURL(
+    'https://wa.me/' + SUPPORT_WHATSAPP + '?text=' +
+      encodeURIComponent('Assalamualaikum, here is my order receipt:\n\n' + receiptText(order))
+  );
+}
+
 function RateOrder({ order, user, onSubmit }) {
   const [stars, setStars] = useState(5);
+  const [riderStars, setRiderStars] = useState(0);
   const [text, setText] = useState('');
   return (
     <View style={s.rateBox}>
       <Text style={{ fontWeight: '800', color: C.ink }}>Rate {order.shopName}</Text>
       <Text style={s.meta}>How was your order? Your rating helps other customers.</Text>
       <StarPicker value={stars} onChange={setStars} />
+      {order.riderPhone ? (
+        <>
+          <Text style={{ fontWeight: '800', color: C.ink, marginTop: 6 }}>Rate your rider (optional)</Text>
+          <StarPicker value={riderStars} onChange={setRiderStars} />
+        </>
+      ) : null}
       <Field
         label="Review (optional)"
         placeholder="e.g. Hot and fresh, fast delivery"
@@ -997,35 +1400,152 @@ function RateOrder({ order, user, onSubmit }) {
         title="Submit rating"
         icon="star-outline"
         onPress={() =>
-          onSubmit({
-            id: newId('rating'),
-            orderId: order.id,
-            shopId: order.shopId,
-            customerPhone: user.phone,
-            customerName: user.name,
-            stars,
-            text: text.trim(),
-            at: Date.now(),
-          })
+          onSubmit(
+            {
+              id: newId('rating'),
+              orderId: order.id,
+              shopId: order.shopId,
+              customerPhone: user.phone,
+              customerName: user.name,
+              stars,
+              text: text.trim(),
+              at: Date.now(),
+            },
+            riderStars
+          )
         }
       />
     </View>
   );
 }
 
-function CustomerOrders({ db, user, reorder, setDb }) {
+function CancelOrderBox({ order, onCancel }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState(CANCEL_REASONS[0]);
+  const [text, setText] = useState('');
+  if (!open) {
+    return (
+      <Btn
+        title="Cancel order"
+        icon="close-circle-outline"
+        onPress={() => setOpen(true)}
+        style={{ marginTop: 12, backgroundColor: C.red }}
+      />
+    );
+  }
+  return (
+    <View style={[s.rateBox, { borderColor: C.red }]}>
+      <Text style={{ fontWeight: '800', color: C.ink }}>Cancel this order?</Text>
+      <Text style={s.meta}>Tell us why (optional):</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 10 }}>
+        {CANCEL_REASONS.map((r) => (
+          <Chip key={r} title={r} active={reason === r} onPress={() => setReason(r)} />
+        ))}
+      </View>
+      <Field label="Details (optional)" placeholder="Anything else?" value={text} onChangeText={setText} />
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <Btn
+          title="Yes, cancel order"
+          onPress={() => onCancel(order, reason + (text.trim() ? ' — ' + text.trim() : ''))}
+          style={{ flex: 1, backgroundColor: C.red }}
+        />
+        <Btn title="Keep order" onPress={() => setOpen(false)} style={{ flex: 1, backgroundColor: C.muted }} />
+      </View>
+    </View>
+  );
+}
+
+function ComplaintBox({ order, user, existing, onSubmit }) {
+  const [open, setOpen] = useState(false);
+  const [category, setCategory] = useState(COMPLAINT_CATEGORIES[0]);
+  const [text, setText] = useState('');
+  if (existing) {
+    return (
+      <View style={s.rateBox}>
+        <Text style={{ fontWeight: '800', color: C.ink }}>Your complaint</Text>
+        <Text style={s.meta}>{existing.category}  •  Status: {existing.status}</Text>
+        {existing.text ? <Text style={{ color: C.ink, marginTop: 4 }}>{existing.text}</Text> : null}
+        <Text style={[s.meta, { marginTop: 4 }]}>Our support team will contact you on WhatsApp.</Text>
+      </View>
+    );
+  }
+  if (!open) {
+    return (
+      <Btn
+        title="Report a problem"
+        icon="alert-circle-outline"
+        onPress={() => setOpen(true)}
+        style={{ marginTop: 12, backgroundColor: C.ink }}
+      />
+    );
+  }
+  return (
+    <View style={s.rateBox}>
+      <Text style={{ fontWeight: '800', color: C.ink }}>Report a problem</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 10 }}>
+        {COMPLAINT_CATEGORIES.map((c) => (
+          <Chip key={c} title={c} active={category === c} onPress={() => setCategory(c)} />
+        ))}
+      </View>
+      <Field label="What happened?" placeholder="Describe the problem" value={text} onChangeText={setText} multiline />
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <Btn
+          title="Send complaint"
+          icon="send-outline"
+          onPress={() => {
+            onSubmit({
+              id: newId('complaint'),
+              orderId: order.id,
+              orderNumber: order.number,
+              shopId: order.shopId,
+              shopName: order.shopName,
+              customerPhone: user.phone,
+              customerName: user.name,
+              category,
+              text: text.trim(),
+              status: 'Open',
+              at: Date.now(),
+            });
+            setOpen(false);
+          }}
+          style={{ flex: 1 }}
+        />
+        <Btn title="Cancel" onPress={() => setOpen(false)} style={{ flex: 1, backgroundColor: C.muted }} />
+      </View>
+    </View>
+  );
+}
+
+function CustomerOrders({ db, user, reorder, setDb, updateOrder }) {
   const orders = db.orders.filter((o) => o.customerPhone === user.phone).slice().reverse();
   if (orders.length === 0) {
     return <Empty icon="receipt-outline" title="No orders yet" sub="Your orders will appear here with live tracking." />;
   }
 
-  function submitRating(rating) {
+  function submitRating(rating, riderStars) {
     if ((db.ratings || []).some((r) => r.orderId === rating.orderId)) {
       Alert.alert('Already rated', 'You have already rated this order. Thank you!');
       return;
     }
-    setDb({ ...db, ratings: [...(db.ratings || []), rating] });
+    let next = { ...db, ratings: [...(db.ratings || []), rating] };
+    if (riderStars > 0) {
+      next = {
+        ...next,
+        orders: next.orders.map((o) => (o.id === rating.orderId ? { ...o, riderRating: riderStars } : o)),
+      };
+    }
+    setDb(next);
     Alert.alert('Thank you!', 'Your rating has been saved.');
+  }
+
+  function cancelOrder(order, reason) {
+    updateOrder(order.id, { status: 'Cancelled', cancelReason: reason, cancelledBy: 'customer' });
+    Alert.alert('Order cancelled', 'Order #' + order.number + ' has been cancelled.');
+  }
+
+  function submitComplaint(complaint) {
+    setDb({ ...db, complaints: [...(db.complaints || []), complaint] });
+    Alert.alert('Complaint sent', 'Thank you. Our support team will contact you on WhatsApp.');
   }
 
   return (
@@ -1047,17 +1567,33 @@ function CustomerOrders({ db, user, reorder, setDb }) {
           <View style={{ marginTop: 10 }}>
             <TrackingView order={o} db={db} />
           </View>
+          {o.status === 'Placed' && <CancelOrderBox order={o} onCancel={cancelOrder} />}
           {o.status === 'Delivered' && (
             myRating ? (
               <View style={s.rateBox}>
                 <Text style={{ fontWeight: '800', color: C.ink }}>Your rating</Text>
                 <View style={{ marginTop: 6 }}><StarRow stars={myRating.stars} size={20} /></View>
+                {o.riderRating ? (
+                  <Text style={[s.meta, { marginTop: 4 }]}>Rider rating: {o.riderRating} ★</Text>
+                ) : null}
                 {myRating.text ? <Text style={{ color: C.ink, marginTop: 6 }}>{myRating.text}</Text> : null}
               </View>
             ) : (
               <RateOrder order={o} user={user} onSubmit={submitRating} />
             )
           )}
+          {o.status === 'Delivered' && (
+            <ComplaintBox
+              order={o}
+              user={user}
+              existing={(db.complaints || []).find((c) => c.orderId === o.id)}
+              onSubmit={submitComplaint}
+            />
+          )}
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+            <Btn title="WhatsApp receipt" icon="logo-whatsapp" onPress={() => shareReceiptWhatsApp(o)} style={{ flex: 1, backgroundColor: C.green }} />
+            <Btn title="Receipt to support" icon="send-outline" onPress={() => sendReceiptToSupport(o)} style={{ flex: 1, backgroundColor: C.ink }} />
+          </View>
           {o.status === 'Delivered' && (
             <Btn title="Order again" icon="repeat-outline" onPress={() => reorder(o)} style={{ marginTop: 12 }} />
           )}
@@ -1073,10 +1609,26 @@ function CustomerOrders({ db, user, reorder, setDb }) {
 function ShopDashboard({ db, user, updateShop, updateOrder }) {
   const shop = db.shops.find((sh) => sh.id === user.shopId);
   if (!shop) return <Empty icon="storefront-outline" title="Shop not found" sub="Your shop profile is missing." />;
-  const orders = db.orders.filter((o) => o.shopId === shop.id).slice().reverse();
-  const todaySales = orders
-    .filter((o) => o.status !== 'Rejected' && new Date(o.createdAt).toDateString() === new Date().toDateString())
-    .reduce((s2, o) => s2 + o.subtotal, 0);
+  const starts = periodStarts();
+  const periodSales = (from) =>
+    db.orders
+      .filter((o) => o.shopId === shop.id && o.status === 'Delivered' && deliveredAt(o) >= from)
+      .reduce((s2, o) => s2 + (o.subtotal || 0), 0);
+  const periodOrders = (from) =>
+    db.orders.filter((o) => o.shopId === shop.id && o.createdAt >= from && o.status !== 'Cancelled').length;
+  const todaySales = periodSales(starts.day);
+  const orders = db.orders
+    .filter((o) => o.shopId === shop.id)
+    .slice()
+    .sort((a, b) => {
+      // Upcoming scheduled orders first, then newest.
+      const aS = a.scheduledFor && a.status !== 'Delivered' ? a.scheduledFor : null;
+      const bS = b.scheduledFor && b.status !== 'Delivered' ? b.scheduledFor : null;
+      if (aS && bS) return aS - bS;
+      if (aS) return -1;
+      if (bS) return 1;
+      return (b.createdAt || 0) - (a.createdAt || 0);
+    });
   const pending = orders.filter((o) => o.status === 'Placed').length;
   const info = shopRatingInfo(db.ratings, shop);
   const shopReviews = (db.ratings || [])
@@ -1103,8 +1655,8 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
       <View style={s.card}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <View style={{ flex: 1 }}>
-            <Text style={{ fontWeight: '800', color: C.ink, fontSize: 16 }}>{shop.open ? 'Shop is OPEN' : 'Shop is CLOSED'}</Text>
-            <Text style={s.meta}>Customers can {shop.open ? '' : 'not '}order right now</Text>
+            <Text style={{ fontWeight: '800', color: C.ink, fontSize: 16 }}>{isShopOpenNow(shop) ? 'Shop is OPEN' : 'Shop is CLOSED'}</Text>
+            <Text style={s.meta}>Hours {shop.openTime || '09:00'}–{shop.closeTime || '23:00'} • Customers can {isShopOpenNow(shop) ? '' : 'not '}order right now</Text>
           </View>
           <Switch value={shop.open} onValueChange={(v) => updateShop(shop.id, { open: v })} trackColor={{ true: C.green }} />
         </View>
@@ -1112,6 +1664,17 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
           <View style={s.statBox}><Text style={s.statNum}>{rs(todaySales)}</Text><Text style={s.meta}>Today's sales</Text></View>
           <View style={s.statBox}><Text style={s.statNum}>{orders.length}</Text><Text style={s.meta}>Total orders</Text></View>
           <View style={s.statBox}><Text style={s.statNum}>{pending}</Text><Text style={s.meta}>New orders</Text></View>
+        </View>
+        <View style={{ flexDirection: 'row', marginTop: 12 }}>
+          <View style={s.statBox}><Text style={s.statNum}>{rs(periodSales(starts.week))}</Text><Text style={s.meta}>This week ({periodOrders(starts.week)} orders)</Text></View>
+          <View style={s.statBox}><Text style={s.statNum}>{rs(periodSales(starts.month))}</Text><Text style={s.meta}>This month ({periodOrders(starts.month)} orders)</Text></View>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 14 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontWeight: '800', color: C.ink }}>Busy mode</Text>
+            <Text style={s.meta}>Adds {shop.busyMins != null ? shop.busyMins : 15} min to delivery estimates. Orders still come in.</Text>
+          </View>
+          <Switch value={!!shop.busyMode} onValueChange={(v) => updateShop(shop.id, { busyMode: v })} trackColor={{ true: C.gold }} />
         </View>
       </View>
 
@@ -1125,6 +1688,9 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
               <Text style={{ fontWeight: '800', color: C.ink }}>Order #{o.number}</Text>
               <Text style={{ color: C.brand, fontWeight: '800' }}>{o.status}</Text>
             </View>
+            {o.scheduledFor && o.status !== 'Delivered' ? (
+              <Text style={{ color: '#8A6D1F', fontWeight: '800', marginTop: 2 }}>Scheduled — {fmtDateTime(o.scheduledFor)}</Text>
+            ) : null}
             <Text style={s.meta}>{o.customerName}  •  {o.customerPhone}</Text>
             <Text style={s.meta}>{o.address}, {areaById(o.areaId).name}</Text>
             <Text style={[s.meta, { marginTop: 4 }]}>{o.lines.map((l) => l.name + ' ×' + l.qty).join(', ')}</Text>
@@ -1147,7 +1713,19 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
               {o.status === 'Placed' && (
                 <>
                   <Btn title="Accept" icon="checkmark" onPress={() => updateOrder(o.id, { status: 'Accepted' })} style={{ flex: 1 }} />
-                  <Btn title="Reject" onPress={() => updateOrder(o.id, { status: 'Rejected' })} style={{ flex: 1, backgroundColor: C.red }} />
+                  <Btn
+                    title="Reject"
+                    onPress={() =>
+                      Alert.alert('Reject order?', 'Choose a reason for the customer:', [
+                        ...REJECT_REASONS.map((r) => ({
+                          text: r,
+                          onPress: () => updateOrder(o.id, { status: 'Rejected', rejectReason: r }),
+                        })),
+                        { text: 'Back', style: 'cancel' },
+                      ])
+                    }
+                    style={{ flex: 1, backgroundColor: C.red }}
+                  />
                 </>
               )}
               {o.status === 'Accepted' && (
@@ -1158,7 +1736,12 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
               )}
               {o.status === 'On the way' && <Text style={s.meta}>Rider picked up the order.</Text>}
               {o.status === 'Delivered' && <Text style={[s.meta, { color: C.green, fontWeight: '700' }]}>Delivered successfully.</Text>}
-              {o.status === 'Rejected' && <Text style={[s.meta, { color: C.red }]}>Rejected.</Text>}
+              {o.status === 'Rejected' && (
+                <Text style={[s.meta, { color: C.red }]}>Rejected{o.rejectReason ? ' — ' + o.rejectReason : ''}.</Text>
+              )}
+              {o.status === 'Cancelled' && (
+                <Text style={[s.meta, { color: C.red }]}>Cancelled by customer{o.cancelReason ? ' — ' + o.cancelReason : ''}.</Text>
+              )}
             </View>
           </View>
         ))
@@ -1190,34 +1773,66 @@ function ShopMenu({ db, user, setDb }) {
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
   const [desc, setDesc] = useState('');
+  const [discount, setDiscount] = useState('');
+  const [photo, setPhoto] = useState('');
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
   if (!shop) return <Empty icon="storefront-outline" title="Shop not found" sub="" />;
   const items = db.menu.filter((i) => i.shopId === shop.id && !i.deleted);
+
+  function patchShop(patch) {
+    setDb({ ...db, shops: db.shops.map((sh) => (sh.id === shop.id ? { ...sh, ...patch } : sh)) });
+  }
+
+  async function addPhoto() {
+    setPhotoBusy(true);
+    const uri = await pickPhotoBase64();
+    setPhotoBusy(false);
+    if (uri) { setPhoto(uri); setPhotoUrl(''); }
+  }
 
   function saveItem() {
     const p = parseInt(price, 10);
     if (!name.trim() || !p) return Alert.alert('Missing details', 'Enter item name and a valid price.');
+    const disc = Math.min(90, Math.max(0, parseInt(discount, 10) || 0));
+    const finalPhoto = photo || photoUrl.trim() || '';
     let menu;
     if (editId) {
-      menu = db.menu.map((i) => (i.id === editId ? { ...i, name: name.trim(), price: p, desc: desc.trim() } : i));
+      menu = db.menu.map((i) => (i.id === editId
+        ? { ...i, name: name.trim(), price: p, desc: desc.trim(), discountPercent: disc, photo: finalPhoto || i.photo || '' }
+        : i));
     } else {
-      menu = [...db.menu, { id: newId('item'), shopId: shop.id, name: name.trim(), price: p, desc: desc.trim(), popular: false, available: true }];
+      menu = [...db.menu, { id: newId('item'), shopId: shop.id, name: name.trim(), price: p, desc: desc.trim(), popular: false, available: true, discountPercent: disc, photo: finalPhoto }];
     }
     setDb({ ...db, menu });
-    setShowForm(false); setEditId(null); setName(''); setPrice(''); setDesc('');
+    setShowForm(false); setEditId(null); setName(''); setPrice(''); setDesc(''); setDiscount(''); setPhoto(''); setPhotoUrl('');
   }
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
         <Text style={[s.cardTitle, { flex: 1 }]}>My menu</Text>
-        <Btn title="Add item" icon="add" onPress={() => { setShowForm(true); setEditId(null); setName(''); setPrice(''); setDesc(''); }} style={{ paddingHorizontal: 14 }} />
+        <Btn title="Add item" icon="add" onPress={() => { setShowForm(true); setEditId(null); setName(''); setPrice(''); setDesc(''); setDiscount(''); setPhoto(''); setPhotoUrl(''); }} style={{ paddingHorizontal: 14 }} />
       </View>
 
       {showForm && (
         <View style={s.card}>
           <Field label="Item name" placeholder="e.g. Chicken Biryani" value={name} onChangeText={setName} />
           <Field label="Price (Rs)" placeholder="350" keyboardType="number-pad" value={price} onChangeText={setPrice} />
+          <Field label="Discount % (optional, 0–90)" placeholder="e.g. 20" keyboardType="number-pad" value={discount} onChangeText={setDiscount} />
           <Field label="Description" placeholder="Short description" value={desc} onChangeText={setDesc} />
+          <Text style={s.label}>Item photo</Text>
+          {photo || photoUrl ? (
+            <Image source={{ uri: photo || photoUrl }} style={{ width: '100%', height: 140, borderRadius: 12, marginBottom: 10 }} resizeMode="cover" />
+          ) : null}
+          <Btn
+            title={photoBusy ? 'Adding photo…' : 'Add photo from gallery'}
+            icon="image-outline"
+            onPress={addPhoto}
+            disabled={photoBusy}
+            style={{ backgroundColor: C.ink, marginBottom: 10 }}
+          />
+          <Field label="…or paste an image URL" placeholder="https://…" value={photoUrl} onChangeText={(t) => { setPhotoUrl(t); if (t.trim()) setPhoto(''); }} autoCapitalize="none" />
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <Btn title={editId ? 'Save changes' : 'Add to menu'} onPress={saveItem} style={{ flex: 1 }} />
             <Btn title="Cancel" onPress={() => setShowForm(false)} style={{ flex: 1, backgroundColor: C.muted }} />
@@ -1230,10 +1845,19 @@ function ShopMenu({ db, user, setDb }) {
       ) : (
         items.map((item) => (
           <View key={item.id} style={s.menuRow}>
+            <Image source={{ uri: itemPhoto(item) }} style={s.menuThumb} resizeMode="cover" />
             <View style={{ flex: 1 }}>
               <Text style={s.menuName}>{item.name}</Text>
               <Text style={s.shopTag}>{item.desc}</Text>
-              <Text style={s.price}>{rs(item.price)}</Text>
+              {discountedPrice(item) < item.price ? (
+                <Text style={{ marginTop: 4 }}>
+                  <Text style={{ color: C.muted, textDecorationLine: 'line-through' }}>{rs(item.price)}</Text>
+                  <Text style={{ color: C.brand, fontWeight: '800' }}>  {rs(discountedPrice(item))}</Text>
+                  <Text style={{ color: C.green, fontWeight: '800', fontSize: 12 }}>  {item.discountPercent}% OFF</Text>
+                </Text>
+              ) : (
+                <Text style={s.price}>{rs(item.price)}</Text>
+              )}
             </View>
             <View style={{ alignItems: 'flex-end' }}>
               <Switch
@@ -1242,7 +1866,7 @@ function ShopMenu({ db, user, setDb }) {
                 trackColor={{ true: C.green }}
               />
               <View style={{ flexDirection: 'row', marginTop: 6 }}>
-                <Pressable onPress={() => { setEditId(item.id); setName(item.name); setPrice(String(item.price)); setDesc(item.desc); setShowForm(true); }} style={{ marginRight: 12 }}>
+                <Pressable onPress={() => { setEditId(item.id); setName(item.name); setPrice(String(item.price)); setDesc(item.desc || ''); setDiscount(item.discountPercent ? String(item.discountPercent) : ''); setPhoto(item.photo && String(item.photo).startsWith('data:') ? item.photo : ''); setPhotoUrl(item.photo && !String(item.photo).startsWith('data:') ? item.photo : ''); setShowForm(true); }} style={{ marginRight: 12 }}>
                   <Ionicons name="create-outline" size={20} color={C.brand} />
                 </Pressable>
                 <Pressable onPress={() => Alert.alert('Delete item', 'Delete "' + item.name + '"?', [
@@ -1288,9 +1912,86 @@ function ShopMenu({ db, user, setDb }) {
           value={String(shop.baseFee || 100)}
           onChangeText={(t) => {
             const v = parseInt(t, 10);
-            if (!isNaN(v)) setDb({ ...db, shops: db.shops.map((sh) => (sh.id === shop.id ? { ...sh, baseFee: v } : sh)) });
+            if (!isNaN(v)) patchShop({ baseFee: v });
           }}
         />
+        <Field
+          label="Fee per km after 2 km (Rs)"
+          keyboardType="number-pad"
+          value={String(shop.feePerKm != null ? shop.feePerKm : 30)}
+          onChangeText={(t) => {
+            const v = parseInt(t, 10);
+            if (!isNaN(v)) patchShop({ feePerKm: v });
+          }}
+        />
+        <Field
+          label="Preparation time (minutes)"
+          keyboardType="number-pad"
+          value={String(shop.prepMins != null ? shop.prepMins : 15)}
+          onChangeText={(t) => {
+            const v = parseInt(t, 10);
+            if (!isNaN(v)) patchShop({ prepMins: v });
+          }}
+        />
+        <Field
+          label="Opening time (HH:MM, 24h)"
+          placeholder="09:00"
+          value={shop.openTime || '09:00'}
+          onChangeText={(t) => { if (timeToMins(t) != null) patchShop({ openTime: t }); }}
+        />
+        <Field
+          label="Closing time (HH:MM, 24h)"
+          placeholder="23:00"
+          value={shop.closeTime || '23:00'}
+          onChangeText={(t) => { if (timeToMins(t) != null) patchShop({ closeTime: t }); }}
+        />
+        <Field
+          label="Offer banner (optional, shown to customers)"
+          placeholder="e.g. 20% OFF on all biryani today"
+          value={shop.offerText || ''}
+          onChangeText={(t) => patchShop({ offerText: t })}
+        />
+        <Field
+          label="Busy mode extra minutes"
+          keyboardType="number-pad"
+          value={String(shop.busyMins != null ? shop.busyMins : 15)}
+          onChangeText={(t) => {
+            const v = parseInt(t, 10);
+            if (!isNaN(v)) patchShop({ busyMins: v });
+          }}
+        />
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontWeight: '800', color: C.ink }}>Peak time fee</Text>
+            <Text style={s.meta}>Higher delivery fee during your rush hours.</Text>
+          </View>
+          <Switch value={!!shop.surgeEnabled} onValueChange={(v) => patchShop({ surgeEnabled: v })} trackColor={{ true: C.gold }} />
+        </View>
+        {shop.surgeEnabled ? (
+          <>
+            <Field
+              label="Peak fee increase %"
+              keyboardType="number-pad"
+              value={String(shop.surgePercent != null ? shop.surgePercent : 20)}
+              onChangeText={(t) => {
+                const v = parseInt(t, 10);
+                if (!isNaN(v)) patchShop({ surgePercent: Math.min(200, Math.max(0, v)) });
+              }}
+            />
+            <Field
+              label="Peak starts (HH:MM)"
+              placeholder="19:00"
+              value={shop.peakStart || '19:00'}
+              onChangeText={(t) => { if (timeToMins(t) != null) patchShop({ peakStart: t }); }}
+            />
+            <Field
+              label="Peak ends (HH:MM)"
+              placeholder="22:00"
+              value={shop.peakEnd || '22:00'}
+              onChangeText={(t) => { if (timeToMins(t) != null) patchShop({ peakEnd: t }); }}
+            />
+          </>
+        ) : null}
       </View>
     </ScrollView>
   );
@@ -1302,12 +2003,49 @@ function RiderHome({ db, user, setDb, updateOrder }) {
   const me = db.users[user.phone];
   const rider = me?.rider || { bike: '', online: false, verified: false, earnings: 0 };
   const blocked = rider.blocked === true;
+  const [cnicNumber, setCnicNumber] = useState(rider.cnicNumber || '');
+  const [docBusy, setDocBusy] = useState('');
   const available = db.orders.filter(
     (o) => ['Accepted', 'Preparing'].includes(o.status) && !o.riderPhone
   );
   const mine = db.orders.filter((o) => o.riderPhone === user.phone && o.status === 'On the way');
   const delivered = db.orders.filter((o) => o.riderPhone === user.phone && o.status === 'Delivered');
   const earnings = delivered.reduce((s2, o) => s2 + o.fee, 0);
+  const starts = periodStarts();
+  const earnSince = (from) =>
+    delivered.filter((o) => deliveredAt(o) >= from).reduce((s2, o) => s2 + (o.fee || 0), 0);
+  const codPendingOrders = delivered.filter(
+    (o) => (o.paymentStatus || 'cod') === 'cod' && !o.cashSubmittedAt
+  );
+  const codPending = codPendingOrders.reduce((s2, o) => s2 + (o.total || 0), 0);
+  const myRatings = db.orders.filter((o) => o.riderPhone === user.phone && o.riderRating);
+  const riderAvg = myRatings.length
+    ? Math.round((myRatings.reduce((a, o) => a + o.riderRating, 0) / myRatings.length) * 10) / 10
+    : null;
+
+  function patchRider(patch) {
+    setDb({
+      ...db,
+      users: { ...db.users, [user.phone]: { ...me, rider: { ...rider, ...patch } } },
+    });
+  }
+
+  async function uploadDoc(kind) {
+    setDocBusy(kind);
+    const uri = await pickPhotoBase64();
+    setDocBusy('');
+    if (uri) patchRider(kind === 'cnic' ? { cnicPhoto: uri } : { bikePhoto: uri });
+  }
+
+  function markCashSubmitted() {
+    const ids = codPendingOrders.map((o) => o.id);
+    const now = Date.now();
+    setDb({
+      ...db,
+      orders: db.orders.map((o) => (ids.includes(o.id) ? { ...o, cashSubmittedAt: now } : o)),
+    });
+    Alert.alert('Cash marked submitted', 'Your COD cash record has been updated. Thank you!');
+  }
 
   function setOnline(v) {
     if (blocked) {
@@ -1358,6 +2096,72 @@ function RiderHome({ db, user, setDb, updateOrder }) {
           <View style={s.statBox}><Text style={s.statNum}>{delivered.length}</Text><Text style={s.meta}>Deliveries done</Text></View>
           <View style={s.statBox}><Text style={s.statNum}>{available.length}</Text><Text style={s.meta}>Waiting orders</Text></View>
         </View>
+        <View style={{ flexDirection: 'row', marginTop: 12 }}>
+          <View style={s.statBox}><Text style={s.statNum}>{rs(earnSince(starts.day))}</Text><Text style={s.meta}>Today</Text></View>
+          <View style={s.statBox}><Text style={s.statNum}>{rs(earnSince(starts.week))}</Text><Text style={s.meta}>This week</Text></View>
+          <View style={s.statBox}><Text style={s.statNum}>{rs(earnSince(starts.month))}</Text><Text style={s.meta}>This month</Text></View>
+        </View>
+        {riderAvg != null ? (
+          <Text style={[s.meta, { marginTop: 8 }]}>Your rider rating: {riderAvg.toFixed(1)} ★ ({myRatings.length} ratings)</Text>
+        ) : null}
+      </View>
+
+      <Text style={s.section}>COD cash</Text>
+      <View style={s.card}>
+        <Text style={{ fontWeight: '800', color: C.ink, fontSize: 16 }}>
+          Cash to submit: {rs(codPending)}
+        </Text>
+        <Text style={[s.meta, { marginTop: 4 }]}>
+          {codPendingOrders.length} delivered cash order(s) not yet submitted. Hand the cash to the shop/admin, then mark it here.
+        </Text>
+        <Btn
+          title="Mark cash submitted"
+          icon="cash-outline"
+          onPress={markCashSubmitted}
+          disabled={codPendingOrders.length === 0}
+          style={{ marginTop: 12, backgroundColor: C.green }}
+        />
+      </View>
+
+      <Text style={s.section}>My documents</Text>
+      <View style={s.card}>
+        <Text style={[s.meta, { marginBottom: 10 }]}>
+          Upload your CNIC and bike photos so the admin can verify you faster.
+          {(!rider.cnicPhoto || !rider.bikePhoto) ? ' Documents missing — please upload both.' : ' Both documents uploaded ✓'}
+        </Text>
+        <Field
+          label="CNIC number"
+          placeholder="e.g. 32103-1234567-1"
+          value={cnicNumber}
+          onChangeText={setCnicNumber}
+          keyboardType="number-pad"
+        />
+        <Btn
+          title="Save CNIC number"
+          icon="card-outline"
+          onPress={() => { patchRider({ cnicNumber: cnicNumber.trim() }); Alert.alert('Saved', 'CNIC number saved.'); }}
+          style={{ marginBottom: 12 }}
+        />
+        {rider.cnicPhoto ? (
+          <Image source={{ uri: rider.cnicPhoto }} style={{ width: '100%', height: 150, borderRadius: 12, marginBottom: 8 }} resizeMode="cover" />
+        ) : null}
+        <Btn
+          title={docBusy === 'cnic' ? 'Uploading…' : rider.cnicPhoto ? 'Change CNIC photo' : 'Upload CNIC photo'}
+          icon="camera-outline"
+          onPress={() => uploadDoc('cnic')}
+          disabled={!!docBusy}
+          style={{ backgroundColor: C.ink, marginBottom: 10 }}
+        />
+        {rider.bikePhoto ? (
+          <Image source={{ uri: rider.bikePhoto }} style={{ width: '100%', height: 150, borderRadius: 12, marginBottom: 8 }} resizeMode="cover" />
+        ) : null}
+        <Btn
+          title={docBusy === 'bike' ? 'Uploading…' : rider.bikePhoto ? 'Change bike photo' : 'Upload bike photo'}
+          icon="camera-outline"
+          onPress={() => uploadDoc('bike')}
+          disabled={!!docBusy}
+          style={{ backgroundColor: C.ink }}
+        />
       </View>
 
       {mine.length > 0 && <Text style={s.section}>Active delivery</Text>}
@@ -1398,6 +2202,9 @@ function RiderHome({ db, user, setDb, updateOrder }) {
           return (
             <View key={o.id} style={s.card}>
               <Text style={{ fontWeight: '800', color: C.ink }}>Order #{o.number} — {o.shopName}</Text>
+              {o.scheduledFor ? (
+                <Text style={{ color: '#8A6D1F', fontWeight: '800', marginTop: 2 }}>Scheduled — {fmtDateTime(o.scheduledFor)}</Text>
+              ) : null}
               <Text style={s.meta}>Drop: {o.address}, {areaById(o.areaId).name}  •  {km.toFixed(1)} km</Text>
               <Text style={{ fontWeight: '700', color: C.green, marginTop: 4 }}>Delivery fee {rs(o.fee)}</Text>
               <Btn
@@ -1537,17 +2344,42 @@ function ProfileScreen({ db, user, setDb, logout, cloudOk, onRegisterShop }) {
     );
   }
 
+  const [addrCoords, setAddrCoords] = useState(null);
+  const [addrGpsBusy, setAddrGpsBusy] = useState(false);
+
+  async function captureAddrGps() {
+    setAddrGpsBusy(true);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') {
+        Alert.alert('Location off', 'Location permission was not granted. The address will use your area centre.');
+        setAddrGpsBusy(false);
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({});
+      setAddrCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      Alert.alert('Location captured', 'This exact point will be used for deliveries to this address.');
+    } catch (e) {
+      Alert.alert('Location unavailable', 'Could not read GPS right now.');
+    }
+    setAddrGpsBusy(false);
+  }
+
   function addAddress() {
     if (!addrText.trim()) return Alert.alert('Address required', 'Enter the address text.');
     const next = {
       ...db,
       addresses: {
         ...db.addresses,
-        [user.phone]: [...saved, { id: newId('addr'), label: addrLabel, text: addrText.trim(), areaId: user.areaId }],
+        [user.phone]: [...saved, {
+          id: newId('addr'), label: addrLabel, text: addrText.trim(), areaId: user.areaId,
+          lat: addrCoords ? addrCoords.lat : null, lng: addrCoords ? addrCoords.lng : null,
+        }],
       },
     };
     setDb(next);
     setAddrText('');
+    setAddrCoords(null);
   }
 
   function sendSupport() {
@@ -1603,6 +2435,13 @@ function ProfileScreen({ db, user, setDb, logout, cloudOk, onRegisterShop }) {
             <Chip title="Other" active={addrLabel === 'Other'} onPress={() => setAddrLabel('Other')} />
           </View>
           <Field label="New address" placeholder="House / street / mohalla" value={addrText} onChangeText={setAddrText} />
+          <Btn
+            title={addrCoords ? 'GPS point captured ✓' : addrGpsBusy ? 'Reading GPS…' : 'Add GPS point for this address (optional)'}
+            icon="navigate-outline"
+            onPress={captureAddrGps}
+            disabled={addrGpsBusy}
+            style={{ backgroundColor: addrCoords ? C.green : C.ink, marginBottom: 10 }}
+          />
           <Btn title="Save address" icon="bookmark-outline" onPress={addAddress} />
         </>
       )}
@@ -1663,7 +2502,7 @@ function ProfileScreen({ db, user, setDb, logout, cloudOk, onRegisterShop }) {
 
       <Btn title="Logout" icon="log-out-outline" onPress={logout} style={{ marginTop: 20, backgroundColor: C.ink }} />
       <Text style={[s.meta, { textAlign: 'center', marginTop: 14 }]}>
-        Layyah Food Delivery v1.1  •  {PHONE_AUTH_ENABLED ? 'Real SMS OTP via Firebase' : 'Demo OTP mode — real SMS starts after Firebase Phone sign-in is enabled'}
+        Layyah Food Delivery v{APP_VERSION}  •  {PHONE_AUTH_ENABLED ? 'Real SMS OTP via Firebase' : 'Demo OTP mode — real SMS starts after Firebase Phone sign-in is enabled'}
       </Text>
     </ScrollView>
   );
@@ -1680,6 +2519,8 @@ export default function App() {
   const [cartShopId, setCartShopId] = useState(null);
   const [checkout, setCheckout] = useState(false);
   const [custArea, setCustArea] = useState('layyah-city');
+  const [custCoords, setCustCoords] = useState(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [cloudOk, setCloudOk] = useState(true);
   const [registeringShop, setRegisteringShop] = useState(false);
   const dbRef = useRef(null);
@@ -1807,11 +2648,47 @@ export default function App() {
     };
   }, [activeDeliveryIds]);
 
+  // Local notifications on order changes (customer / shop / rider).
+  const prevOrdersRef = useRef(null);
+  useEffect(() => {
+    if (!db || !user) return;
+    const prev = prevOrdersRef.current;
+    prevOrdersRef.current = db.orders;
+    if (!prev) return;
+    const prevById = {};
+    prev.forEach((o) => { prevById[o.id] = o; });
+    db.orders.forEach((o) => {
+      const before = prevById[o.id];
+      if (user.role === 'customer' && o.customerPhone === user.phone) {
+        if (before && before.status !== o.status) {
+          if (o.status === 'Accepted') notifyLocal('Order accepted', o.shopName + ' accepted your order #' + o.number + '.');
+          else if (o.status === 'On the way') notifyLocal('Order on the way', 'Your order #' + o.number + ' is on the way. Track it live in My Orders.');
+          else if (o.status === 'Delivered') notifyLocal('Order delivered', 'Order #' + o.number + ' delivered. Enjoy your meal!');
+          else if (o.status === 'Rejected') notifyLocal('Order rejected', o.shopName + ' could not take order #' + o.number + '.');
+        }
+      }
+      if (user.role === 'shop' && o.shopId === user.shopId && !before && o.status === 'Placed') {
+        notifyLocal('New order', 'Order #' + o.number + ' from ' + o.customerName + ' — ' + rs(o.total) + '.');
+      }
+      if (user.role === 'rider' && !before && ['Accepted', 'Preparing'].includes(o.status) && !o.riderPhone) {
+        notifyLocal('New delivery available', 'Order #' + o.number + ' from ' + o.shopName + ' is waiting for a rider.');
+      }
+    });
+  }, [db && db.orders, user && user.phone]);
+
   async function onLogin(u) {
     setSessionPhone(u.phone);
     setCustArea(u.areaId || 'layyah-city');
     setTab('home');
     await AsyncStorage.setItem('layyah-session', u.phone);
+    // Store the Expo push token for future remote push (best effort).
+    const token = await registerPushToken();
+    if (token) {
+      const cur = dbRef.current;
+      if (cur && cur.users[u.phone] && cur.users[u.phone].pushToken !== token) {
+        setDb({ ...cur, users: { ...cur.users, [u.phone]: { ...cur.users[u.phone], pushToken: token } } });
+      }
+    }
   }
 
   async function logout() {
@@ -1870,6 +2747,11 @@ export default function App() {
       areaId: payload.areaId,
       note: payload.note,
       status: 'Placed',
+      statusHistory: [{ status: 'Placed', at: Date.now() }],
+      scheduledFor: payload.scheduledFor || null,
+      etaMins: payload.etaMins || null,
+      distanceKm: payload.distanceKm || null,
+      surgeFee: payload.surgeFee || 0,
       riderPhone: null,
       createdAt: Date.now(),
     };
@@ -1877,11 +2759,27 @@ export default function App() {
     setCheckout(false);
     setOpenShopId(null);
     setTab('orders');
-    Alert.alert('Order placed', 'Order #' + order.number + ' sent to ' + order.shopName + '. Track it in My Orders.');
+    Alert.alert(
+      order.scheduledFor ? 'Scheduled order placed' : 'Order placed',
+      'Order #' + order.number + ' sent to ' + order.shopName +
+        (order.scheduledFor ? ' for ' + fmtDateTime(order.scheduledFor) : '') +
+        '. Track it in My Orders — you can send yourself a WhatsApp receipt from there.'
+    );
   }
 
   function updateOrder(id, patch) {
-    setDb({ ...db, orders: db.orders.map((o) => (o.id === id ? { ...o, ...patch } : o)) });
+    const cur = dbRef.current || db;
+    setDb({
+      ...cur,
+      orders: cur.orders.map((o) => {
+        if (o.id !== id) return o;
+        const next = { ...o, ...patch };
+        if (patch.status && patch.status !== o.status) {
+          next.statusHistory = [...(o.statusHistory || []), { status: patch.status, at: Date.now() }];
+        }
+        return next;
+      }),
+    });
   }
 
   function updateShop(id, patch) {
@@ -1906,6 +2804,7 @@ export default function App() {
       baseFee: 100,
       radiusKm: 8,
       verified: false,
+      ...shopDefaults(),
     };
     const updatedUser = { ...user, role: 'shop', shopId: shop.id };
     setDb({
@@ -1979,6 +2878,20 @@ export default function App() {
             user.role === 'shop' ? 'Shop dashboard' : user.role === 'rider' ? 'Rider dashboard' : 'Delivering in ' + areaById(custArea).name
           }
         />
+        {!updateDismissed && db.appMeta && isNewerVersion(db.appMeta.latestVersion, APP_VERSION) ? (
+          <View style={[s.warnBanner, { marginHorizontal: 16 }]}>
+            <Ionicons name="arrow-up-circle-outline" size={18} color="#8A6D1F" />
+            <Text style={s.warnText}>
+              Update available (v{db.appMeta.latestVersion}){db.appMeta.message ? ' — ' + db.appMeta.message : ''}
+            </Text>
+            <Pressable onPress={() => Linking.openURL(db.appMeta.updateUrl || DEFAULT_UPDATE_URL)}>
+              <Text style={{ color: C.brand, fontWeight: '900', marginLeft: 8 }}>Update</Text>
+            </Pressable>
+            <Pressable onPress={() => setUpdateDismissed(true)}>
+              <Ionicons name="close" size={18} color="#8A6D1F" style={{ marginLeft: 8 }} />
+            </Pressable>
+          </View>
+        ) : null}
         <View style={{ flex: 1 }}>
           {user.role === 'customer' && registeringShop ? (
             <RegisterShop
@@ -1988,13 +2901,13 @@ export default function App() {
             />
           ) : user.role === 'customer' && checkout && activeShop ? (
             <Checkout
-              db={db} user={user} shop={activeShop} custArea={custArea}
+              db={db} user={user} shop={activeShop} custArea={custArea} custCoords={custCoords}
               cart={cart} setCart={setCart} placeOrder={placeOrder}
               goBack={() => setCheckout(false)}
             />
           ) : user.role === 'customer' && activeShop ? (
             <ShopDetail
-              db={db} shop={activeShop} custArea={custArea} cart={cart} setCart={setCart}
+              db={db} shop={activeShop} custArea={custArea} custCoords={custCoords} cart={cart} setCart={setCart}
               goBack={() => setOpenShopId(null)} goCart={() => setCheckout(true)}
             />
           ) : tab === 'profile' ? (
@@ -2009,10 +2922,11 @@ export default function App() {
           ) : user.role === 'rider' ? (
             <RiderHome db={db} user={user} setDb={setDb} updateOrder={updateOrder} />
           ) : tab === 'orders' ? (
-            <CustomerOrders db={db} user={user} reorder={reorder} setDb={setDb} />
+            <CustomerOrders db={db} user={user} reorder={reorder} setDb={setDb} updateOrder={updateOrder} />
           ) : (
             <CustomerHome
               db={db} user={user} custArea={custArea} setCustArea={setCustArea}
+              custCoords={custCoords} setCustCoords={setCustCoords}
               openShop={openShop} toggleFav={toggleFav} cloudOk={cloudOk}
               onRegisterShop={() => setRegisteringShop(true)}
             />
