@@ -52,6 +52,18 @@
   .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800}
   .badge.ok{background:#e3f4ea;color:var(--green)} .badge.wait{background:#fff3d6;color:#8a6d1f}
   .badge.cod{background:#f3e8ea;color:var(--brand-dark)} .badge.grey{background:#f0e2dc;color:var(--muted)}
+  .badge.red{background:#fdecec;color:var(--red)} .badge.app{background:#fff3d6;color:#8a6d1f}
+  .btn.red{background:var(--red)}
+  .btnrow{display:flex;gap:6px;flex-wrap:wrap}
+  .detailrow td{background:#fff8f2}
+  .detailgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 18px;font-size:13px}
+  .detailgrid .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.03em;font-weight:700}
+  .detailgrid .v{font-weight:600;margin-top:2px}
+  .detailgrid a{color:var(--brand);font-weight:700;text-decoration:none}
+  .lines{margin:6px 0 0;padding:0;list-style:none}
+  .lines li{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed var(--line)}
+  .lines li:last-child{border-bottom:0}
+  tr.removed td{opacity:.55}
   .stars{color:var(--gold);letter-spacing:1px}
   .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
   .tab{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:#fff;cursor:pointer;font-weight:700;font-size:13px}
@@ -162,6 +174,7 @@
     <div class="stats">
       <div class="stat"><div class="num" id="stShops">–</div><div class="lbl">Shops</div></div>
       <div class="stat"><div class="num" id="stRiders">–</div><div class="lbl">Riders</div></div>
+      <div class="stat"><div class="num" id="stPendingRiders">–</div><div class="lbl">Pending rider applications</div></div>
       <div class="stat"><div class="num" id="stPendingPay">–</div><div class="lbl">Payments to verify</div></div>
       <div class="stat"><div class="num" id="stSupportUnread">–</div><div class="lbl">Unread support</div></div>
       <div class="stat"><div class="num" id="stSupport">–</div><div class="lbl">Support messages</div></div>
@@ -223,17 +236,23 @@
 
     <div id="tab-shops" class="card hidden">
       <h2>Shops</h2>
+      <div class="filters">
+        <button class="fbtn active" data-shopfilter="all">All shops</button>
+        <button class="fbtn" data-shopfilter="active">Active</button>
+        <button class="fbtn" data-shopfilter="removed">Removed</button>
+      </div>
       <div class="scrollx"><table>
-        <thead><tr><th>Shop</th><th>Owner</th><th>Area</th><th>Open</th><th>Verified</th><th>Rating</th></tr></thead>
-        <tbody id="shopsBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+        <thead><tr><th>Shop</th><th>Owner</th><th>Area</th><th>Status</th><th>Verified</th><th>Rating</th><th>Actions</th></tr></thead>
+        <tbody id="shopsBody"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody>
       </table></div>
     </div>
 
     <div id="tab-riders" class="card hidden">
-      <h2>Riders</h2>
+      <h2>Riders &amp; applications</h2>
+      <p class="muted">New rider applications (not yet accepted) appear first. Accept a rider to let them take deliveries, or remove them to pause their account.</p>
       <div class="scrollx"><table>
-        <thead><tr><th>Rider</th><th>Phone</th><th>Bike</th><th>Online</th><th>Verified</th><th>Deliveries</th></tr></thead>
-        <tbody id="ridersBody"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+        <thead><tr><th>Rider</th><th>Phone</th><th>Bike</th><th>Online</th><th>Status</th><th>Deliveries</th><th>Earnings</th><th>Actions</th></tr></thead>
+        <tbody id="ridersBody"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
       </table></div>
     </div>
 
@@ -297,11 +316,15 @@
   var auth = firebase.auth();
   var db = firebase.firestore();
 
-  var data = { shops: [], orders: [], users: [], support: [], ratings: [] };
+  var CATEGORIES = { food: 'Food', grocery: 'Grocery', medicine: 'Medicine', sweets: 'Sweets' };
+  var data = { shops: [], orders: [], users: [], support: [], ratings: [], menu: [] };
   var confirmation = null;
   var unsubs = [];
   var unlocked = false;
   var orderRange = 'all';
+  var shopFilter = 'all';
+  var openOrders = {}; // orderId -> true when its detail row is expanded
+  var openShops = {};  // shopId -> true when its detail row is expanded
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -315,6 +338,28 @@
     if (p.indexOf('0') === 0) p = '+92' + p.slice(1);
     if (p.indexOf('92') === 0) p = '+' + p;
     return p;
+  }
+  function waNumber(raw) { return normalizePhone(raw).replace('+', ''); }
+  function phoneLinks(raw) {
+    if (!raw) return '<span class="muted">—</span>';
+    var p = normalizePhone(raw);
+    return esc(raw) + ' <a href="tel:' + esc(p) + '">Call</a> · ' +
+      '<a target="_blank" href="https://wa.me/' + esc(waNumber(raw)) + '">WhatsApp</a>';
+  }
+  function userByPhone(phone) {
+    if (!phone) return null;
+    var norm = normalizePhone(phone);
+    var list = data.users.filter(function (u) {
+      return u.phone === phone || normalizePhone(u.phone) === norm;
+    });
+    return list[0] || null;
+  }
+  function paymentMethodName(o) {
+    var m = o.paymentMethod || o.payment || 'cash';
+    if (m === 'cash') return 'Cash on Delivery';
+    if (m === 'easypaisa') return 'Easypaisa';
+    if (m === 'jazzcash') return 'JazzCash';
+    return m;
   }
   function starsText(n) {
     var s = '';
@@ -558,6 +603,16 @@
   $('statusFilter').addEventListener('change', renderOrders);
   $('orderSearch').addEventListener('input', renderOrders);
 
+  // ── Shop filters ─────────────────────────────────────────────────────────
+  document.querySelectorAll('[data-shopfilter]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('[data-shopfilter]').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      shopFilter = b.dataset.shopfilter;
+      renderShops();
+    });
+  });
+
   // ── Data ─────────────────────────────────────────────────────────────────
   function startListeners() {
     stopListeners();
@@ -568,6 +623,7 @@
       }, function () { /* rules may block until published */ }));
     };
     watch('lfd_shops', 'shops');
+    watch('lfd_menu', 'menu');
     watch('lfd_orders', 'orders');
     watch('lfd_users', 'users');
     watch('lfd_support', 'support');
@@ -616,7 +672,10 @@
     var seenAt = 0;
     try { seenAt = Number(localStorage.getItem(SUPPORT_SEEN_KEY) || 0); } catch (e) {}
     $('stShops').textContent = data.shops.length;
-    $('stRiders').textContent = data.users.filter(function (u) { return u.role === 'rider'; }).length;
+    $('stRiders').textContent = data.users.filter(function (u) { return u.rider || u.role === 'rider'; }).length;
+    $('stPendingRiders').textContent = data.users.filter(function (u) {
+      return u.rider && !u.rider.verified && !u.rider.blocked;
+    }).length;
     $('stPendingPay').textContent = data.orders.filter(function (o) {
       return o.paymentStatus === 'pending_verification';
     }).length;
@@ -721,6 +780,43 @@
     return '<select class="statusSel" onchange="setOrderStatus(\'' + o.id + '\', this.value)">' + opts + '</select>';
   }
 
+  function orderDetailHtml(o) {
+    var riderUser = o.riderPhone ? userByPhone(o.riderPhone) : null;
+    var riderHtml = 'Not assigned yet';
+    if (o.riderPhone) {
+      riderHtml = (riderUser ? esc(riderUser.name) : 'Rider') + ' — ' + phoneLinks(o.riderPhone) +
+        (riderUser && riderUser.rider && riderUser.rider.bike
+          ? '<div class="muted">Bike ' + esc(riderUser.rider.bike) + '</div>' : '');
+    }
+    var gpsHtml = 'Area centre (no GPS pin)';
+    if (o.dropLat != null && o.dropLng != null) {
+      gpsHtml = Number(o.dropLat).toFixed(5) + ', ' + Number(o.dropLng).toFixed(5) +
+        ' <a target="_blank" href="https://www.google.com/maps?q=' + o.dropLat + ',' + o.dropLng + '">Open map</a>';
+    }
+    var linesHtml = (o.lines || []).map(function (l) {
+      var amt = (Number(l.price) || 0) * (Number(l.qty) || 0);
+      return '<li><span>' + esc(l.name) + ' ×' + esc(l.qty) + ' <span class="muted">(' + rs(l.price) + ' each)</span></span><b>' + rs(amt) + '</b></li>';
+    }).join('');
+    var payStatus = o.paymentStatus || (o.payment === 'cash' ? 'cod' : 'pending_verification');
+    return '<div class="detailgrid">' +
+      '<div><div class="k">Order</div><div class="v">#' + esc(o.number) + ' <span class="muted">(' + esc(o.id) + ')</span></div></div>' +
+      '<div><div class="k">Date / time</div><div class="v">' + new Date(tsOf(o)).toLocaleString() + '</div></div>' +
+      '<div><div class="k">Status</div><div class="v">' + esc(o.status) + '</div></div>' +
+      '<div><div class="k">Customer</div><div class="v">' + esc(o.customerName) + '<br/>' + phoneLinks(o.customerPhone) + '</div></div>' +
+      '<div><div class="k">Delivery address</div><div class="v">' + esc(o.address || '—') + ', ' + esc(AREAS[o.areaId] || o.areaId || '') + '</div></div>' +
+      '<div><div class="k">Drop GPS</div><div class="v">' + gpsHtml + '</div></div>' +
+      '<div><div class="k">Shop</div><div class="v">' + esc(o.shopName || shopName(o.shopId)) + '</div></div>' +
+      '<div><div class="k">Rider</div><div class="v">' + riderHtml + '</div></div>' +
+      '<div><div class="k">Payment</div><div class="v">' + esc(paymentMethodName(o)) + ' — ' + esc(payStatus) +
+        (o.paymentTxnId ? '<br/><span class="muted">Transaction ID: ' + esc(o.paymentTxnId) + '</span>' : '') + '</div></div>' +
+      (o.note ? '<div><div class="k">Customer note</div><div class="v">' + esc(o.note) + '</div></div>' : '') +
+      '</div>' +
+      '<ul class="lines">' + linesHtml +
+      '<li><span>Subtotal</span><span>' + rs(o.subtotal) + '</span></li>' +
+      '<li><span>Delivery fee</span><span>' + rs(o.fee) + '</span></li>' +
+      '<li><span><b>Total</b></span><b>' + rs(totalOf(o)) + '</b></li></ul>';
+  }
+
   function renderOrders() {
     var orders = filteredOrders();
     var deliveredRev = orders.filter(function (o) { return o.status === 'Delivered'; })
@@ -731,47 +827,142 @@
       var action = o.paymentStatus === 'pending_verification'
         ? '<button class="btn green small" onclick="verifyPayment(\'' + o.id + '\')">Verify payment</button>'
         : '<span class="muted">—</span>';
-      return '<tr>' +
+      var isOpen = !!openOrders[o.id];
+      var row = '<tr>' +
         '<td><strong>#' + esc(o.number) + '</strong><div class="muted">' + new Date(tsOf(o)).toLocaleString() + '</div></td>' +
         '<td>' + esc(o.customerName) + '<div class="muted">' + esc(o.customerPhone) + '</div><div class="muted">' + esc(o.address) + ', ' + esc(AREAS[o.areaId] || o.areaId) + '</div></td>' +
         '<td>' + esc(o.shopName) + '</td>' +
         '<td>' + items + (o.note ? '<div class="muted">Note: ' + esc(o.note) + '</div>' : '') + '</td>' +
-        '<td><strong>' + rs(totalOf(o)) + '</strong><div class="muted">' + esc(o.paymentMethod || o.payment || 'cash') + '</div></td>' +
+        '<td><strong>' + rs(totalOf(o)) + '</strong><div class="muted">' + esc(paymentMethodName(o)) + '</div></td>' +
         '<td>' + paymentBadge(o) + '</td>' +
         '<td>' + statusSelect(o) + (o.riderPhone ? '<div class="muted">Rider ' + esc(o.riderPhone) + '</div>' : '') + '</td>' +
-        '<td>' + action + '</td></tr>';
+        '<td><div class="btnrow"><button class="btn ink small" onclick="toggleOrderDetails(\'' + o.id + '\')">' +
+          (isOpen ? 'Hide details' : 'Details') + '</button>' + action + '</div></td></tr>';
+      if (isOpen) {
+        row += '<tr class="detailrow"><td colspan="8">' + orderDetailHtml(o) + '</td></tr>';
+      }
+      return row;
     }).join('') : '<tr><td colspan="8" class="muted">No orders yet.</td></tr>';
+  }
+
+  function shopDetailHtml(s) {
+    var owner = userByPhone(s.ownerPhone);
+    var menuCount = data.menu.filter(function (i) { return i.shopId === s.id && !i.deleted; }).length;
+    var shopOrders = data.orders.filter(function (o) { return o.shopId === s.id; });
+    var revenue = shopOrders.filter(function (o) { return o.status === 'Delivered'; })
+      .reduce(function (sum, o) { return sum + totalOf(o); }, 0);
+    var gpsHtml = (s.lat != null && s.lng != null)
+      ? Number(s.lat).toFixed(5) + ', ' + Number(s.lng).toFixed(5) +
+        ' <a target="_blank" href="https://www.google.com/maps?q=' + s.lat + ',' + s.lng + '">Open map</a>'
+      : 'Area centre (no GPS pin)';
+    return '<div class="detailgrid">' +
+      '<div><div class="k">Shop</div><div class="v">' + esc(s.name) + ' <span class="muted">(' + esc(s.id) + ')</span></div></div>' +
+      '<div><div class="k">Owner</div><div class="v">' + (owner ? esc(owner.name) : '—') + '<br/>' + phoneLinks(s.ownerPhone) + '</div></div>' +
+      '<div><div class="k">Category</div><div class="v">' + esc(CATEGORIES[s.category] || s.category || '—') + '</div></div>' +
+      '<div><div class="k">Area</div><div class="v">' + esc(AREAS[s.areaId] || s.areaId || '—') + '</div></div>' +
+      '<div><div class="k">Address</div><div class="v">' + esc(s.address || '—') + '</div></div>' +
+      '<div><div class="k">Tagline</div><div class="v">' + esc(s.tagline || '—') + '</div></div>' +
+      '<div><div class="k">Minimum order</div><div class="v">' + rs(s.minOrder) + '</div></div>' +
+      '<div><div class="k">Base delivery fee</div><div class="v">' + rs(s.baseFee) + '</div></div>' +
+      '<div><div class="k">Delivery radius</div><div class="v">' + esc(s.radiusKm != null ? s.radiusKm + ' km' : '—') + '</div></div>' +
+      '<div><div class="k">Shop GPS</div><div class="v">' + gpsHtml + '</div></div>' +
+      '<div><div class="k">Menu items</div><div class="v">' + menuCount + '</div></div>' +
+      '<div><div class="k">Orders (all time)</div><div class="v">' + shopOrders.length + '</div></div>' +
+      '<div><div class="k">Delivered sales</div><div class="v">' + rs(revenue) + '</div></div>' +
+      '<div><div class="k">Average rating</div><div class="v">' + shopRating(s.id) + '</div></div>' +
+      '<div><div class="k">State</div><div class="v">' + (s.active === false ? 'Removed by admin' : 'Active') +
+        ' • ' + (s.open ? 'Open' : 'Closed') + ' • ' + (s.verified ? 'Verified' : 'Not verified') + '</div></div>' +
+      '</div>';
+  }
+
+  function renderShops() {
+    var shops = data.shops.filter(function (s) {
+      if (shopFilter === 'active') return s.active !== false;
+      if (shopFilter === 'removed') return s.active === false;
+      return true;
+    });
+    $('shopsBody').innerHTML = shops.length ? shops.map(function (s) {
+      var removed = s.active === false;
+      var isOpen = !!openShops[s.id];
+      var statusBadges = removed
+        ? '<span class="badge red">Removed</span>'
+        : '<span class="badge ' + (s.open ? 'ok' : 'grey') + '">' + (s.open ? 'Open' : 'Closed') + '</span>';
+      var actions = '<div class="btnrow">' +
+        '<button class="btn ink small" onclick="toggleShopDetails(\'' + s.id + '\')">' + (isOpen ? 'Hide details' : 'Details') + '</button>';
+      if (!removed) {
+        actions += '<button class="btn gold small" onclick="toggleShopOpen(\'' + s.id + '\', ' + (s.open ? 'false' : 'true') + ')">' +
+          (s.open ? 'Close shop' : 'Open shop') + '</button>' +
+          '<button class="btn red small" onclick="removeShop(\'' + s.id + '\')">Remove</button>';
+      } else {
+        actions += '<button class="btn green small" onclick="restoreShop(\'' + s.id + '\')">Restore</button>';
+      }
+      actions += '</div>';
+      var row = '<tr' + (removed ? ' class="removed"' : '') + '>' +
+        '<td><strong>' + esc(s.name) + '</strong><div class="muted">' + esc(s.tagline || '') + '</div><div class="muted">' + esc(s.address || '') + '</div></td>' +
+        '<td>' + phoneLinks(s.ownerPhone) + '</td>' +
+        '<td>' + esc(AREAS[s.areaId] || s.areaId) + '</td>' +
+        '<td>' + statusBadges + '</td>' +
+        '<td><input type="checkbox" class="switch" ' + (s.verified ? 'checked' : '') +
+          ' onchange="toggleVerified(\'' + s.id + '\', this.checked)" /></td>' +
+        '<td>' + shopRating(s.id) + '</td>' +
+        '<td>' + actions + '</td></tr>';
+      if (isOpen) {
+        row += '<tr class="detailrow"><td colspan="7">' + shopDetailHtml(s) + '</td></tr>';
+      }
+      return row;
+    }).join('') : '<tr><td colspan="7" class="muted">' +
+      (shopFilter === 'removed' ? 'No removed shops.' : 'No shops registered yet.') + '</td></tr>';
+  }
+
+  function renderRiders() {
+    // Every user carrying a rider object (role 'rider' or rider data present).
+    var riders = data.users.filter(function (u) { return u.rider || u.role === 'rider'; });
+    function rank(u) {
+      var r = u.rider || {};
+      if (r.blocked) return 2;       // removed last
+      if (!r.verified) return 0;     // pending applications first
+      return 1;                      // verified in between
+    }
+    riders.sort(function (a, b) { return rank(a) - rank(b); });
+    $('ridersBody').innerHTML = riders.length ? riders.map(function (u) {
+      var r = u.rider || {};
+      var delivered = data.orders.filter(function (o) {
+        return o.riderPhone === u.phone && o.status === 'Delivered';
+      });
+      var earnings = delivered.reduce(function (sum, o) { return sum + (Number(o.fee) || 0); }, 0);
+      var statusBadge = r.blocked
+        ? '<span class="badge red">Removed</span>'
+        : r.verified
+          ? '<span class="badge ok">Verified rider</span>'
+          : '<span class="badge app">Application — pending</span>';
+      var actions = '<div class="btnrow">';
+      if (r.blocked) {
+        actions += '<button class="btn green small" onclick="restoreRider(\'' + esc(u.phone) + '\')">Restore</button>';
+      } else if (!r.verified) {
+        actions += '<button class="btn green small" onclick="acceptRider(\'' + esc(u.phone) + '\')">Accept</button>' +
+          '<button class="btn red small" onclick="removeRider(\'' + esc(u.phone) + '\')">Reject</button>';
+      } else {
+        actions += '<button class="btn red small" onclick="removeRider(\'' + esc(u.phone) + '\')">Remove</button>';
+      }
+      actions += '</div>';
+      return '<tr' + (r.blocked ? ' class="removed"' : '') + '>' +
+        '<td><strong>' + esc(u.name) + '</strong><div class="muted">' + esc(AREAS[u.areaId] || u.areaId || '') + '</div></td>' +
+        '<td>' + phoneLinks(u.phone) + '</td>' +
+        '<td>' + esc(r.bike || '—') + '</td>' +
+        '<td><span class="badge ' + (r.online && !r.blocked ? 'ok' : 'grey') + '">' + (r.online && !r.blocked ? 'Online' : 'Offline') + '</span></td>' +
+        '<td>' + statusBadge + '</td>' +
+        '<td>' + delivered.length + '</td>' +
+        '<td>' + rs(earnings) + '</td>' +
+        '<td>' + actions + '</td></tr>';
+    }).join('') : '<tr><td colspan="8" class="muted">No rider applications yet.</td></tr>';
   }
 
   function render() {
     renderStats();
     renderCharts();
     renderOrders();
-
-    // Shops
-    $('shopsBody').innerHTML = data.shops.length ? data.shops.map(function (s) {
-      return '<tr>' +
-        '<td><strong>' + esc(s.name) + '</strong><div class="muted">' + esc(s.tagline || '') + '</div><div class="muted">' + esc(s.address || '') + '</div></td>' +
-        '<td>' + esc(s.ownerPhone) + '</td>' +
-        '<td>' + esc(AREAS[s.areaId] || s.areaId) + '</td>' +
-        '<td><span class="badge ' + (s.open ? 'ok' : 'grey') + '">' + (s.open ? 'Open' : 'Closed') + '</span></td>' +
-        '<td><input type="checkbox" class="switch" ' + (s.verified ? 'checked' : '') +
-          ' onchange="toggleVerified(\'' + s.id + '\', this.checked)" /></td>' +
-        '<td>' + shopRating(s.id) + '</td></tr>';
-    }).join('') : '<tr><td colspan="6" class="muted">No shops registered yet.</td></tr>';
-
-    // Riders
-    var riders = data.users.filter(function (u) { return u.role === 'rider'; });
-    $('ridersBody').innerHTML = riders.length ? riders.map(function (u) {
-      var r = u.rider || {};
-      var done = data.orders.filter(function (o) { return o.riderPhone === u.phone && o.status === 'Delivered'; }).length;
-      return '<tr><td><strong>' + esc(u.name) + '</strong></td><td>' + esc(u.phone) + '</td>' +
-        '<td>' + esc(r.bike || '—') + '</td>' +
-        '<td><span class="badge ' + (r.online ? 'ok' : 'grey') + '">' + (r.online ? 'Online' : 'Offline') + '</span></td>' +
-        '<td><input type="checkbox" class="switch" ' + (r.verified ? 'checked' : '') +
-          ' onchange="toggleRiderVerified(\'' + esc(u.phone) + '\', this.checked)" /></td>' +
-        '<td>' + done + '</td></tr>';
-    }).join('') : '<tr><td colspan="6" class="muted">No riders registered yet.</td></tr>';
+    renderShops();
+    renderRiders();
 
     // Support (newest first)
     var msgs = data.support.slice().sort(function (a, b) { return tsOf(b) - tsOf(a); });
@@ -805,13 +996,49 @@
     db.collection('lfd_shops').doc(shopId).set({ verified: !!value }, { merge: true })
       .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
   };
-  window.toggleRiderVerified = function (phone, value) {
+  window.toggleOrderDetails = function (orderId) {
+    openOrders[orderId] = !openOrders[orderId];
+    renderOrders();
+  };
+  window.toggleShopDetails = function (shopId) {
+    openShops[shopId] = !openShops[shopId];
+    renderShops();
+  };
+  window.toggleShopOpen = function (shopId, open) {
+    db.collection('lfd_shops').doc(shopId).set({ open: !!open }, { merge: true })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.removeShop = function (shopId) {
+    var s = data.shops.filter(function (x) { return x.id === shopId; })[0];
+    var name = s ? s.name : 'this shop';
+    if (!confirm('Remove "' + name + '"? Customers will no longer see this shop. You can restore it later from the Removed filter.')) return;
+    db.collection('lfd_shops').doc(shopId).set({ active: false }, { merge: true })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+  window.restoreShop = function (shopId) {
+    db.collection('lfd_shops').doc(shopId).set({ active: true }, { merge: true })
+      .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  };
+
+  function writeRider(phone, patch) {
     var docId = String(phone).replace(/[^0-9]/g, '');
-    var u = data.users.filter(function (x) { return x.phone === phone; })[0];
+    var u = userByPhone(phone);
     if (!u) return;
-    var rider = Object.assign({}, u.rider || {}, { verified: !!value });
+    var rider = Object.assign({}, u.rider || {}, patch);
     db.collection('lfd_users').doc(docId).set({ rider: rider }, { merge: true })
       .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
+  }
+  window.acceptRider = function (phone) {
+    writeRider(phone, { verified: true, blocked: false });
+  };
+  window.removeRider = function (phone) {
+    var u = userByPhone(phone);
+    var name = u ? u.name : 'this rider';
+    if (!confirm('Remove rider "' + name + '"? Their rider account will be paused and they will not be able to go online or accept deliveries. You can restore them later.')) return;
+    writeRider(phone, { blocked: true, online: false });
+  };
+  window.restoreRider = function (phone) {
+    writeRider(phone, { blocked: false });
   };
 
   // ── Boot ─────────────────────────────────────────────────────────────────
