@@ -11,17 +11,34 @@
   }
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--cream);color:var(--ink)}
-  header{background:#fff;border-bottom:1px solid var(--line);padding:14px 20px;display:flex;align-items:center;gap:12px}
+  header{background:#fff;border-bottom:1px solid var(--line);padding:14px 20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
   header h1{font-size:19px;color:var(--brand);margin:0}
   header .sub{color:var(--muted);font-size:12px}
   header .spacer{flex:1}
   .wrap{max-width:1100px;margin:0 auto;padding:20px}
   .card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:16px}
   .card h2{margin:0 0 10px;font-size:16px}
+  .card h3{margin:0 0 8px;font-size:14px}
   .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
   .stat{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px;text-align:center}
   .stat .num{font-size:26px;font-weight:900;color:var(--brand)}
   .stat .lbl{color:var(--muted);font-size:12px;margin-top:2px}
+  .periods{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:16px}
+  .period{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px}
+  .period h3{color:var(--brand);margin:0 0 10px}
+  .period .row{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed var(--line);font-size:14px}
+  .period .row:last-child{border-bottom:0}
+  .period .row b{font-size:16px}
+  .charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:16px}
+  .chart{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px}
+  .bars{display:flex;align-items:flex-end;gap:6px;height:120px;margin-top:10px}
+  .barwrap{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
+  .bar{width:100%;max-width:34px;background:linear-gradient(180deg,var(--gold),var(--brand));border-radius:6px 6px 0 0;min-height:3px}
+  .barval{font-size:11px;font-weight:800;color:var(--brand-dark)}
+  .barlbl{font-size:10px;color:var(--muted);margin-top:4px;text-align:center}
+  .revlist{font-size:13px}
+  .revlist .row{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .revlist .row:last-child{border-bottom:0}
   table{width:100%;border-collapse:collapse;font-size:13px}
   th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
   th{color:var(--muted);font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
@@ -29,7 +46,7 @@
   .btn.green{background:var(--green)} .btn.ink{background:var(--ink)} .btn.gold{background:var(--gold);color:#3a2c00}
   .btn:disabled{opacity:.5;cursor:default}
   .btn.small{padding:5px 10px;font-size:12px}
-  input[type=tel],input[type=text]{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:12px;font-size:15px;margin:6px 0 12px}
+  input[type=tel],input[type=text],input[type=password]{width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:12px;font-size:15px;margin:6px 0 12px}
   label{font-size:13px;font-weight:700}
   .muted{color:var(--muted);font-size:12px}
   .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:800}
@@ -47,16 +64,27 @@
   .switch::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}
   .switch:checked::after{left:23px}
   .scrollx{overflow-x:auto}
+  .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+  .filters .fbtn{padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:#fff;cursor:pointer;font-weight:700;font-size:12px}
+  .filters .fbtn.active{background:var(--gold);border-color:var(--gold);color:#3a2c00}
+  .filters select,.filters input[type=text]{padding:8px 10px;border:1px solid var(--line);border-radius:10px;font-size:13px;margin:0;width:auto}
+  .filters input[type=text]{flex:1;min-width:160px}
+  select.statusSel{padding:6px 8px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-weight:700}
+  .linkish{background:none;border:0;color:var(--brand);font-weight:700;cursor:pointer;font-size:13px;padding:0;text-decoration:underline}
+  footer{max-width:1100px;margin:0 auto;padding:0 20px 24px;color:var(--muted);font-size:12px}
+  .modal{position:fixed;inset:0;background:rgba(43,26,30,.45);display:flex;align-items:center;justify-content:center;z-index:50}
+  .modal .box{background:#fff;border-radius:16px;padding:20px;width:min(92vw,380px)}
 </style>
 </head>
 <body>
 <header>
   <div>
     <h1>Layyah Food Delivery — Admin</h1>
-    <div class="sub">Shops, orders, payments, riders, support &amp; ratings</div>
+    <div class="sub">Orders, sales, shops, payments, riders, support &amp; ratings — sab ek jagah</div>
   </div>
   <div class="spacer"></div>
   <span id="who" class="muted"></span>
+  <button id="changePinBtn" class="btn gold small hidden">Change PIN</button>
   <button id="logoutBtn" class="btn ink small hidden">Logout</button>
 </header>
 
@@ -64,36 +92,99 @@
   <!-- Login -->
   <div id="loginCard" class="card">
     <h2>Admin login</h2>
-    <p class="muted">Sign in with the owner mobile number. A one-time code is sent by SMS.</p>
     <div id="loginError" class="err hidden"></div>
-    <div id="phoneStep">
-      <label for="phoneInput">Mobile number</label>
-      <input id="phoneInput" type="tel" placeholder="03706508036" />
-      <button id="sendCodeBtn" class="btn">Send OTP code</button>
+
+    <!-- PIN gate (works now, before Phone Auth) -->
+    <div id="pinSetStep" class="hidden">
+      <p class="muted">Pehli dafa hai — apna admin PIN set karo (4–6 digits). Ye PIN yaad rakhna, panel kholne ke liye yahi lagega.</p>
+      <label for="pinSet1">New PIN</label>
+      <input id="pinSet1" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
+      <label for="pinSet2">PIN dobara likho</label>
+      <input id="pinSet2" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
+      <button id="pinSetBtn" class="btn green">PIN set karo</button>
     </div>
-    <div id="otpStep" class="hidden">
-      <label for="codeInput">6-digit code</label>
-      <input id="codeInput" type="text" inputmode="numeric" maxlength="6" placeholder="••••••" />
-      <button id="verifyBtn" class="btn green">Verify &amp; login</button>
-      <button id="backBtn" class="btn ink">Change number</button>
+    <div id="pinStep" class="hidden">
+      <label for="pinInput">Admin PIN</label>
+      <input id="pinInput" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
+      <button id="pinBtn" class="btn">Panel kholo</button>
     </div>
-    <div id="recaptcha"></div>
-    <div class="note">
-      Only <strong>+92 370 6508036</strong> can open this panel. If SMS login says
-      phone sign-in is not enabled, turn it on in the Firebase Console:
-      Authentication → Sign-in method → Phone → Enable.
+
+    <p style="margin-top:14px"><button id="otpToggle" class="linkish">Login with phone OTP</button></p>
+
+    <!-- Phone OTP (activates after Firebase Phone Auth is enabled) -->
+    <div id="otpBox" class="hidden">
+      <p class="muted">Sign in with the owner mobile number. A one-time code is sent by SMS.</p>
+      <div id="phoneStep">
+        <label for="phoneInput">Mobile number</label>
+        <input id="phoneInput" type="tel" placeholder="03706508036" />
+        <button id="sendCodeBtn" class="btn">Send OTP code</button>
+      </div>
+      <div id="otpStep" class="hidden">
+        <label for="codeInput">6-digit code</label>
+        <input id="codeInput" type="text" inputmode="numeric" maxlength="6" placeholder="••••••" />
+        <button id="verifyBtn" class="btn green">Verify &amp; login</button>
+        <button id="backBtn" class="btn ink">Change number</button>
+      </div>
+      <div id="recaptcha"></div>
+      <div class="note">
+        Only <strong>+92 370 6508036</strong> can open this panel. If SMS login says
+        phone sign-in is not enabled, turn it on in the Firebase Console:
+        Authentication → Sign-in method → Phone → Enable.
+      </div>
     </div>
   </div>
 
   <!-- Dashboard -->
   <div id="dash" class="hidden">
+    <!-- Daily / Weekly / Monthly -->
+    <div class="periods">
+      <div class="period">
+        <h3>📅 Aaj (Today)</h3>
+        <div class="row"><span>Orders</span><b id="pTodayOrders">–</b></div>
+        <div class="row"><span>Delivered</span><b id="pTodayDelivered">–</b></div>
+        <div class="row"><span>Sales (delivered)</span><b id="pTodayRevenue">–</b></div>
+      </div>
+      <div class="period">
+        <h3>🗓️ Is Haftay (This Week)</h3>
+        <div class="row"><span>Orders</span><b id="pWeekOrders">–</b></div>
+        <div class="row"><span>Delivered</span><b id="pWeekDelivered">–</b></div>
+        <div class="row"><span>Sales (delivered)</span><b id="pWeekRevenue">–</b></div>
+      </div>
+      <div class="period">
+        <h3>📆 Is Mahinay (This Month)</h3>
+        <div class="row"><span>Orders</span><b id="pMonthOrders">–</b></div>
+        <div class="row"><span>Delivered</span><b id="pMonthDelivered">–</b></div>
+        <div class="row"><span>Sales (delivered)</span><b id="pMonthRevenue">–</b></div>
+      </div>
+    </div>
+
     <div class="stats">
       <div class="stat"><div class="num" id="stShops">–</div><div class="lbl">Shops</div></div>
-      <div class="stat"><div class="num" id="stOrdersToday">–</div><div class="lbl">Orders today</div></div>
-      <div class="stat"><div class="num" id="stPendingPay">–</div><div class="lbl">Payments to verify</div></div>
-      <div class="stat"><div class="num" id="stSupport">–</div><div class="lbl">Support messages</div></div>
       <div class="stat"><div class="num" id="stRiders">–</div><div class="lbl">Riders</div></div>
+      <div class="stat"><div class="num" id="stPendingPay">–</div><div class="lbl">Payments to verify</div></div>
+      <div class="stat"><div class="num" id="stSupportUnread">–</div><div class="lbl">Unread support</div></div>
+      <div class="stat"><div class="num" id="stSupport">–</div><div class="lbl">Support messages</div></div>
       <div class="stat"><div class="num" id="stRatings">–</div><div class="lbl">Ratings</div></div>
+    </div>
+
+    <!-- Charts -->
+    <div class="charts">
+      <div class="chart">
+        <h3>Orders — last 7 days</h3>
+        <div class="bars" id="chartDays"></div>
+      </div>
+      <div class="chart">
+        <h3>Orders — last 4 weeks</h3>
+        <div class="bars" id="chartWeeks"></div>
+      </div>
+      <div class="chart">
+        <h3>Orders — last 6 months</h3>
+        <div class="bars" id="chartMonths"></div>
+      </div>
+      <div class="chart">
+        <h3>Sales (delivered) — last 7 days</h3>
+        <div class="revlist" id="revDays"></div>
+      </div>
     </div>
 
     <div class="tabs">
@@ -106,8 +197,25 @@
 
     <div id="tab-orders" class="card">
       <h2>Orders</h2>
+      <div class="filters">
+        <button class="fbtn active" data-range="all">All</button>
+        <button class="fbtn" data-range="today">Today</button>
+        <button class="fbtn" data-range="week">Week</button>
+        <button class="fbtn" data-range="month">Month</button>
+        <select id="statusFilter">
+          <option value="">All statuses</option>
+          <option>Placed</option>
+          <option>Accepted</option>
+          <option>Preparing</option>
+          <option>On the way</option>
+          <option>Delivered</option>
+          <option>Rejected</option>
+        </select>
+        <input id="orderSearch" type="text" placeholder="Search customer / phone / order #" />
+      </div>
+      <p class="muted" id="ordersSummary"></p>
       <div class="scrollx"><table>
-        <thead><tr><th>#</th><th>Customer</th><th>Shop</th><th>Items</th><th>Total</th><th>Payment</th><th>Status</th><th>Action</th></tr></thead>
+        <thead><tr><th># / Date</th><th>Customer</th><th>Shop</th><th>Items</th><th>Total</th><th>Payment</th><th>Status</th><th>Action</th></tr></thead>
         <tbody id="ordersBody"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
       </table></div>
     </div>
@@ -143,6 +251,24 @@
   </div>
 </div>
 
+<footer>PIN protection is temporary — phone OTP login activates after Firebase setup.</footer>
+
+<!-- Change PIN modal -->
+<div id="pinModal" class="modal hidden">
+  <div class="box">
+    <h3 style="margin-top:0">Change admin PIN</h3>
+    <div id="pinModalError" class="err hidden"></div>
+    <label for="pinCur">Current PIN</label>
+    <input id="pinCur" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
+    <label for="pinNew1">New PIN (4–6 digits)</label>
+    <input id="pinNew1" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
+    <label for="pinNew2">New PIN dobara</label>
+    <input id="pinNew2" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
+    <button id="pinChangeSave" class="btn green">Save new PIN</button>
+    <button id="pinChangeCancel" class="btn ink">Cancel</button>
+  </div>
+</div>
+
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
@@ -161,6 +287,10 @@
     'layyah-city': 'Layyah City', 'chowk-azam': 'Chowk Azam', 'fateh-pur': 'Fateh Pur',
     'karor': 'Karor Lal Esan', 'chaubara': 'Chaubara', 'jaman-shah': 'Jaman Shah'
   };
+  var STATUSES = ['Placed', 'Accepted', 'Preparing', 'On the way', 'Delivered', 'Rejected'];
+  var PIN_HASH_KEY = 'lfd_admin_pin_hash';
+  var UNLOCK_KEY = 'lfd_admin_unlocked';
+  var SUPPORT_SEEN_KEY = 'lfd_admin_support_seen_at';
 
   firebase.initializeApp(FIREBASE_CONFIG);
   var auth = firebase.auth();
@@ -169,6 +299,8 @@
   var data = { shops: [], orders: [], users: [], support: [], ratings: [] };
   var confirmation = null;
   var unsubs = [];
+  var unlocked = false;
+  var orderRange = 'all';
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -198,6 +330,34 @@
     return '<span class="badge cod">Cash on delivery</span>';
   }
 
+  // Order helpers — real field names from the app:
+  // createdAt = ms epoch (App.js placeOrder), total/subtotal/fee numbers,
+  // lines[] = {itemId,name,price,qty}, status strings in STATUSES above.
+  function tsOf(o) {
+    var t = o && (o.createdAt != null ? o.createdAt : o.at);
+    if (t == null) return 0;
+    if (typeof t === 'number') return t;
+    if (typeof t === 'string') { var p = Date.parse(t); return isNaN(p) ? 0 : p; }
+    if (t && typeof t.toMillis === 'function') return t.toMillis();
+    if (t && typeof t.seconds === 'number') return t.seconds * 1000;
+    return 0;
+  }
+  function totalOf(o) {
+    if (typeof o.total === 'number') return o.total;
+    var sub = typeof o.subtotal === 'number' ? o.subtotal
+      : (o.lines || []).reduce(function (s, l) { return s + (Number(l.price) || 0) * (Number(l.qty) || 0); }, 0);
+    return sub + (Number(o.fee) || 0);
+  }
+  function startOfDay(d) { var x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+  function startOfWeek(d) { // Monday
+    var x = startOfDay(d);
+    var dow = (x.getDay() + 6) % 7; // Mon=0
+    x.setDate(x.getDate() - dow);
+    return x;
+  }
+  function startOfMonth(d) { var x = startOfDay(d); x.setDate(1); return x; }
+  function inRange(ts, from, to) { return ts >= from && ts < to; }
+
   function showError(msg) {
     var el = $('loginError');
     el.textContent = msg;
@@ -205,7 +365,122 @@
   }
   function clearError() { $('loginError').classList.add('hidden'); }
 
-  // ── Login ────────────────────────────────────────────────────────────────
+  // ── PIN gate ─────────────────────────────────────────────────────────────
+  function sha256Hex(text) {
+    if (!window.crypto || !crypto.subtle) return Promise.reject(new Error('no-subtle'));
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)).then(function (buf) {
+      return Array.prototype.map.call(new Uint8Array(buf), function (b) {
+        return ('0' + b.toString(16)).slice(-2);
+      }).join('');
+    });
+  }
+  function validPin(p) { return /^[0-9]{4,6}$/.test(String(p || '')); }
+
+  function getStoredPinHash() {
+    var local = null;
+    try { local = localStorage.getItem(PIN_HASH_KEY); } catch (e) {}
+    if (local) return Promise.resolve(local);
+    return db.collection('lfd_meta').doc('admin').get().then(function (snap) {
+      var h = snap.exists && snap.data() ? snap.data().pinHash : null;
+      if (h) { try { localStorage.setItem(PIN_HASH_KEY, h); } catch (e) {} }
+      return h || null;
+    }).catch(function () { return null; });
+  }
+  function savePinHash(hash) {
+    try { localStorage.setItem(PIN_HASH_KEY, hash); } catch (e) {}
+    return db.collection('lfd_meta').doc('admin').set({ pinHash: hash }, { merge: true })
+      .catch(function () { /* local copy still works on this device */ });
+  }
+
+  function initPinGate() {
+    getStoredPinHash().then(function (hash) {
+      if (!hash) {
+        $('pinSetStep').classList.remove('hidden');
+        $('pinStep').classList.add('hidden');
+      } else {
+        $('pinStep').classList.remove('hidden');
+        $('pinSetStep').classList.add('hidden');
+      }
+    });
+  }
+
+  $('pinSetBtn').addEventListener('click', function () {
+    clearError();
+    var p1 = $('pinSet1').value.trim(), p2 = $('pinSet2').value.trim();
+    if (!validPin(p1)) { showError('PIN 4–6 digits ka hona chahiye.'); return; }
+    if (p1 !== p2) { showError('Dono PIN match nahi karte — dobara likho.'); return; }
+    $('pinSetBtn').disabled = true;
+    sha256Hex(p1).then(function (h) { return savePinHash(h); }).then(function () {
+      unlock('PIN');
+    }).catch(function () {
+      showError('PIN set nahi ho saka. Panel ko HTTPS par kholo (GitHub Pages) aur dobara try karo.');
+    }).then(function () { $('pinSetBtn').disabled = false; });
+  });
+
+  $('pinBtn').addEventListener('click', function () {
+    clearError();
+    var p = $('pinInput').value.trim();
+    if (!validPin(p)) { showError('PIN 4–6 digits ka hota hai.'); return; }
+    $('pinBtn').disabled = true;
+    Promise.all([sha256Hex(p), getStoredPinHash()]).then(function (res) {
+      if (res[1] && res[0] === res[1]) unlock('PIN');
+      else showError('Galat PIN. Dobara try karo.');
+    }).catch(function () {
+      showError('PIN check nahi ho saka. Dobara try karo.');
+    }).then(function () { $('pinBtn').disabled = false; });
+  });
+  $('pinInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('pinBtn').click(); });
+
+  $('changePinBtn').addEventListener('click', function () {
+    $('pinModalError').classList.add('hidden');
+    $('pinCur').value = ''; $('pinNew1').value = ''; $('pinNew2').value = '';
+    $('pinModal').classList.remove('hidden');
+  });
+  $('pinChangeCancel').addEventListener('click', function () { $('pinModal').classList.add('hidden'); });
+  $('pinChangeSave').addEventListener('click', function () {
+    var errEl = $('pinModalError');
+    var fail = function (m) { errEl.textContent = m; errEl.classList.remove('hidden'); };
+    var cur = $('pinCur').value.trim(), n1 = $('pinNew1').value.trim(), n2 = $('pinNew2').value.trim();
+    if (!validPin(n1)) { fail('New PIN 4–6 digits ka hona chahiye.'); return; }
+    if (n1 !== n2) { fail('New PIN dono jagah match nahi karta.'); return; }
+    Promise.all([sha256Hex(cur), getStoredPinHash()]).then(function (res) {
+      if (!res[1] || res[0] !== res[1]) { fail('Current PIN galat hai.'); return null; }
+      return sha256Hex(n1).then(savePinHash);
+    }).then(function (done) {
+      if (done !== null) { $('pinModal').classList.add('hidden'); alert('PIN change ho gaya.'); }
+    }).catch(function () { fail('PIN change nahi ho saka. Dobara try karo.'); });
+  });
+
+  function unlock(how) {
+    unlocked = true;
+    try { sessionStorage.setItem(UNLOCK_KEY, '1'); } catch (e) {}
+    $('loginCard').classList.add('hidden');
+    $('dash').classList.remove('hidden');
+    $('logoutBtn').classList.remove('hidden');
+    $('changePinBtn').classList.remove('hidden');
+    $('who').textContent = how === 'PIN' ? 'Owner (PIN)' : ADMIN_PHONE;
+    startListeners();
+  }
+  function lock() {
+    unlocked = false;
+    try { sessionStorage.removeItem(UNLOCK_KEY); } catch (e) {}
+    $('loginCard').classList.remove('hidden');
+    $('dash').classList.add('hidden');
+    $('logoutBtn').classList.add('hidden');
+    $('changePinBtn').classList.add('hidden');
+    $('who').textContent = '';
+    stopListeners();
+    initPinGate();
+  }
+  $('logoutBtn').addEventListener('click', function () {
+    if (auth.currentUser) auth.signOut();
+    lock();
+  });
+
+  // ── Phone OTP (secondary) ────────────────────────────────────────────────
+  $('otpToggle').addEventListener('click', function () {
+    $('otpBox').classList.toggle('hidden');
+  });
   window.recaptchaVerifier = new firebase.auth.RecaptchaVerifier('recaptcha', { size: 'invisible' });
 
   $('sendCodeBtn').addEventListener('click', function () {
@@ -224,7 +499,7 @@
       })
       .catch(function (e) {
         if (e && e.code === 'auth/operation-not-allowed') {
-          showError('Phone sign-in is not enabled yet. Firebase Console → Authentication → Sign-in method → Phone → Enable, then try again.');
+          showError('Phone sign-in is not enabled yet — abhi PIN se login karo. (Firebase Console → Authentication → Sign-in method → Phone → Enable)');
         } else {
           showError('Could not send the code (' + (e && e.code ? e.code : 'error') + '). Please try again.');
         }
@@ -246,25 +521,12 @@
     $('phoneStep').classList.remove('hidden');
   });
 
-  $('logoutBtn').addEventListener('click', function () { auth.signOut(); });
-
   auth.onAuthStateChanged(function (user) {
     if (user && user.phoneNumber === ADMIN_PHONE) {
-      $('loginCard').classList.add('hidden');
-      $('dash').classList.remove('hidden');
-      $('logoutBtn').classList.remove('hidden');
-      $('who').textContent = user.phoneNumber;
-      startListeners();
-    } else {
-      if (user) {
-        showError('This number is not allowed in the admin panel.');
-        auth.signOut();
-      }
-      $('loginCard').classList.remove('hidden');
-      $('dash').classList.add('hidden');
-      $('logoutBtn').classList.add('hidden');
-      $('who').textContent = '';
-      stopListeners();
+      unlock('OTP');
+    } else if (user) {
+      showError('This number is not allowed in the admin panel.');
+      auth.signOut();
     }
   });
 
@@ -276,8 +538,24 @@
       ['orders', 'shops', 'riders', 'support', 'ratings'].forEach(function (name) {
         $('tab-' + name).classList.toggle('hidden', name !== t.dataset.tab);
       });
+      if (t.dataset.tab === 'support') {
+        try { localStorage.setItem(SUPPORT_SEEN_KEY, String(Date.now())); } catch (e) {}
+        renderStats();
+      }
     });
   });
+
+  // ── Order filters ────────────────────────────────────────────────────────
+  document.querySelectorAll('.fbtn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('.fbtn').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      orderRange = b.dataset.range;
+      renderOrders();
+    });
+  });
+  $('statusFilter').addEventListener('change', renderOrders);
+  $('orderSearch').addEventListener('input', renderOrders);
 
   // ── Data ─────────────────────────────────────────────────────────────────
   function startListeners() {
@@ -307,36 +585,167 @@
     return avg.toFixed(1) + ' (' + list.length + ')';
   }
 
-  function render() {
-    var today = new Date().toDateString();
+  function periodStats(from, to) {
+    var list = data.orders.filter(function (o) { return inRange(tsOf(o), from, to); });
+    var delivered = list.filter(function (o) { return o.status === 'Delivered'; });
+    return {
+      orders: list.length,
+      delivered: delivered.length,
+      revenue: delivered.reduce(function (s, o) { return s + totalOf(o); }, 0)
+    };
+  }
+
+  function renderStats() {
+    var now = new Date();
+    var t0 = startOfDay(now).getTime(), t1 = t0 + 86400000;
+    var w0 = startOfWeek(now).getTime(), w1 = w0 + 7 * 86400000;
+    var m0 = startOfMonth(now).getTime();
+    var m1 = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
+    var pt = periodStats(t0, t1), pw = periodStats(w0, w1), pm = periodStats(m0, m1);
+    $('pTodayOrders').textContent = pt.orders;
+    $('pTodayDelivered').textContent = pt.delivered;
+    $('pTodayRevenue').textContent = rs(pt.revenue);
+    $('pWeekOrders').textContent = pw.orders;
+    $('pWeekDelivered').textContent = pw.delivered;
+    $('pWeekRevenue').textContent = rs(pw.revenue);
+    $('pMonthOrders').textContent = pm.orders;
+    $('pMonthDelivered').textContent = pm.delivered;
+    $('pMonthRevenue').textContent = rs(pm.revenue);
+
+    var seenAt = 0;
+    try { seenAt = Number(localStorage.getItem(SUPPORT_SEEN_KEY) || 0); } catch (e) {}
     $('stShops').textContent = data.shops.length;
-    $('stOrdersToday').textContent = data.orders.filter(function (o) {
-      return new Date(o.createdAt || 0).toDateString() === today;
-    }).length;
+    $('stRiders').textContent = data.users.filter(function (u) { return u.role === 'rider'; }).length;
     $('stPendingPay').textContent = data.orders.filter(function (o) {
       return o.paymentStatus === 'pending_verification';
     }).length;
     $('stSupport').textContent = data.support.length;
-    $('stRiders').textContent = data.users.filter(function (u) { return u.role === 'rider'; }).length;
+    $('stSupportUnread').textContent = data.support.filter(function (m) { return tsOf(m) > seenAt; }).length;
     $('stRatings').textContent = data.ratings.length;
+  }
 
-    // Orders (newest first)
-    var orders = data.orders.slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  function barsHtml(buckets) {
+    var max = buckets.reduce(function (a, b) { return Math.max(a, b.value); }, 0);
+    return buckets.map(function (b) {
+      var h = max > 0 ? Math.max(4, Math.round(b.value / max * 100)) : 4;
+      return '<div class="barwrap"><div class="barval">' + b.value + '</div>' +
+        '<div class="bar" style="height:' + h + '%"></div>' +
+        '<div class="barlbl">' + esc(b.label) + '</div></div>';
+    }).join('');
+  }
+
+  function renderCharts() {
+    var now = new Date();
+    var dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    // Last 7 days
+    var days = [];
+    for (var i = 6; i >= 0; i--) {
+      var d = startOfDay(now); d.setDate(d.getDate() - i);
+      var from = d.getTime(), to = from + 86400000;
+      days.push({
+        label: dayNames[d.getDay()] + ' ' + d.getDate(),
+        value: data.orders.filter(function (o) { return inRange(tsOf(o), from, to); }).length
+      });
+    }
+    $('chartDays').innerHTML = barsHtml(days);
+
+    // Last 4 weeks (Mon–Sun)
+    var weeks = [];
+    var thisWeek = startOfWeek(now);
+    for (var w = 3; w >= 0; w--) {
+      var ws = new Date(thisWeek); ws.setDate(ws.getDate() - w * 7);
+      var wf = ws.getTime(), wt = wf + 7 * 86400000;
+      weeks.push({
+        label: ws.getDate() + ' ' + monthNames[ws.getMonth()],
+        value: data.orders.filter(function (o) { return inRange(tsOf(o), wf, wt); }).length
+      });
+    }
+    $('chartWeeks').innerHTML = barsHtml(weeks);
+
+    // Last 6 months
+    var months = [];
+    for (var m = 5; m >= 0; m--) {
+      var ms = new Date(now.getFullYear(), now.getMonth() - m, 1);
+      var me = new Date(now.getFullYear(), now.getMonth() - m + 1, 1);
+      months.push({
+        label: monthNames[ms.getMonth()],
+        value: data.orders.filter(function (o) { return inRange(tsOf(o), ms.getTime(), me.getTime()); }).length
+      });
+    }
+    $('chartMonths').innerHTML = barsHtml(months);
+
+    // Revenue (delivered) last 7 days
+    var revRows = [];
+    for (var r = 6; r >= 0; r--) {
+      var rd = startOfDay(now); rd.setDate(rd.getDate() - r);
+      var rf = rd.getTime(), rt = rf + 86400000;
+      var rev = data.orders.filter(function (o) {
+        return o.status === 'Delivered' && inRange(tsOf(o), rf, rt);
+      }).reduce(function (s, o) { return s + totalOf(o); }, 0);
+      revRows.push('<div class="row"><span>' + dayNames[rd.getDay()] + ' ' + rd.getDate() + ' ' +
+        monthNames[rd.getMonth()] + '</span><b>' + rs(rev) + '</b></div>');
+    }
+    $('revDays').innerHTML = revRows.join('');
+  }
+
+  function filteredOrders() {
+    var now = new Date();
+    var from = 0, to = Infinity;
+    if (orderRange === 'today') { from = startOfDay(now).getTime(); to = from + 86400000; }
+    else if (orderRange === 'week') { from = startOfWeek(now).getTime(); to = from + 7 * 86400000; }
+    else if (orderRange === 'month') {
+      from = startOfMonth(now).getTime();
+      to = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
+    }
+    var st = $('statusFilter').value;
+    var q = $('orderSearch').value.trim().toLowerCase();
+    return data.orders.filter(function (o) {
+      if (!inRange(tsOf(o), from, to)) return false;
+      if (st && o.status !== st) return false;
+      if (q) {
+        var hay = [o.customerName, o.customerPhone, o.number, o.id, o.shopName]
+          .join(' ').toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    }).sort(function (a, b) { return tsOf(b) - tsOf(a); });
+  }
+
+  function statusSelect(o) {
+    var opts = STATUSES.map(function (s) {
+      return '<option' + (o.status === s ? ' selected' : '') + '>' + s + '</option>';
+    }).join('');
+    return '<select class="statusSel" onchange="setOrderStatus(\'' + o.id + '\', this.value)">' + opts + '</select>';
+  }
+
+  function renderOrders() {
+    var orders = filteredOrders();
+    var deliveredRev = orders.filter(function (o) { return o.status === 'Delivered'; })
+      .reduce(function (s, o) { return s + totalOf(o); }, 0);
+    $('ordersSummary').textContent = orders.length + ' order(s) — delivered sales ' + rs(deliveredRev);
     $('ordersBody').innerHTML = orders.length ? orders.map(function (o) {
       var items = (o.lines || []).map(function (l) { return esc(l.name) + ' ×' + l.qty; }).join(', ');
       var action = o.paymentStatus === 'pending_verification'
         ? '<button class="btn green small" onclick="verifyPayment(\'' + o.id + '\')">Verify payment</button>'
         : '<span class="muted">—</span>';
       return '<tr>' +
-        '<td><strong>#' + esc(o.number) + '</strong><div class="muted">' + new Date(o.createdAt || 0).toLocaleString() + '</div></td>' +
+        '<td><strong>#' + esc(o.number) + '</strong><div class="muted">' + new Date(tsOf(o)).toLocaleString() + '</div></td>' +
         '<td>' + esc(o.customerName) + '<div class="muted">' + esc(o.customerPhone) + '</div><div class="muted">' + esc(o.address) + ', ' + esc(AREAS[o.areaId] || o.areaId) + '</div></td>' +
         '<td>' + esc(o.shopName) + '</td>' +
         '<td>' + items + (o.note ? '<div class="muted">Note: ' + esc(o.note) + '</div>' : '') + '</td>' +
-        '<td><strong>' + rs(o.total) + '</strong><div class="muted">' + esc(o.paymentMethod || o.payment || 'cash') + '</div></td>' +
+        '<td><strong>' + rs(totalOf(o)) + '</strong><div class="muted">' + esc(o.paymentMethod || o.payment || 'cash') + '</div></td>' +
         '<td>' + paymentBadge(o) + '</td>' +
-        '<td>' + esc(o.status) + (o.riderPhone ? '<div class="muted">Rider ' + esc(o.riderPhone) + '</div>' : '') + '</td>' +
+        '<td>' + statusSelect(o) + (o.riderPhone ? '<div class="muted">Rider ' + esc(o.riderPhone) + '</div>' : '') + '</td>' +
         '<td>' + action + '</td></tr>';
     }).join('') : '<tr><td colspan="8" class="muted">No orders yet.</td></tr>';
+  }
+
+  function render() {
+    renderStats();
+    renderCharts();
+    renderOrders();
 
     // Shops
     $('shopsBody').innerHTML = data.shops.length ? data.shops.map(function (s) {
@@ -364,31 +773,35 @@
     }).join('') : '<tr><td colspan="6" class="muted">No riders registered yet.</td></tr>';
 
     // Support (newest first)
-    var msgs = data.support.slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+    var msgs = data.support.slice().sort(function (a, b) { return tsOf(b) - tsOf(a); });
     $('supportList').innerHTML = msgs.length ? msgs.map(function (m) {
       var wa = String(m.phone || '').replace(/[^0-9]/g, '');
       return '<div class="card" style="margin-bottom:10px"><strong>' + esc(m.name) + '</strong> ' +
-        '<span class="muted">' + esc(m.phone) + ' • ' + new Date(m.at || 0).toLocaleString() + '</span>' +
+        '<span class="muted">' + esc(m.phone) + ' • ' + new Date(tsOf(m)).toLocaleString() + '</span>' +
         '<p style="margin:8px 0">' + esc(m.message) + '</p>' +
         '<a class="btn green small" style="text-decoration:none" target="_blank" href="https://wa.me/' + wa + '">Reply on WhatsApp</a></div>';
     }).join('') : '<p class="muted">No support messages yet.</p>';
 
     // Ratings (newest first)
-    var ratings = data.ratings.slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+    var ratings = data.ratings.slice().sort(function (a, b) { return tsOf(b) - tsOf(a); });
     $('ratingsBody').innerHTML = ratings.length ? ratings.map(function (r) {
       return '<tr><td>' + esc(shopName(r.shopId)) + '</td><td>' + esc(r.customerName) + '</td>' +
         '<td>' + starsText(r.stars) + '</td><td>' + esc(r.text || '') + '</td>' +
-        '<td>' + new Date(r.at || 0).toLocaleDateString() + '</td></tr>';
+        '<td>' + new Date(tsOf(r)).toLocaleDateString() + '</td></tr>';
     }).join('') : '<tr><td colspan="5" class="muted">No ratings yet.</td></tr>';
   }
 
   // ── Actions ──────────────────────────────────────────────────────────────
   window.verifyPayment = function (orderId) {
-    db.collection('lfd_orders').doc(orderId).update({ paymentStatus: 'verified' })
+    db.collection('lfd_orders').doc(orderId).set({ paymentStatus: 'verified' }, { merge: true })
       .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
   };
+  window.setOrderStatus = function (orderId, status) {
+    db.collection('lfd_orders').doc(orderId).set({ status: status }, { merge: true })
+      .catch(function () { alert('Could not update status. Check Firestore rules are published.'); renderOrders(); });
+  };
   window.toggleVerified = function (shopId, value) {
-    db.collection('lfd_shops').doc(shopId).update({ verified: !!value })
+    db.collection('lfd_shops').doc(shopId).set({ verified: !!value }, { merge: true })
       .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
   };
   window.toggleRiderVerified = function (phone, value) {
@@ -396,9 +809,14 @@
     var u = data.users.filter(function (x) { return x.phone === phone; })[0];
     if (!u) return;
     var rider = Object.assign({}, u.rider || {}, { verified: !!value });
-    db.collection('lfd_users').doc(docId).update({ rider: rider })
+    db.collection('lfd_users').doc(docId).set({ rider: rider }, { merge: true })
       .catch(function () { alert('Could not update. Check Firestore rules are published.'); });
   };
+
+  // ── Boot ─────────────────────────────────────────────────────────────────
+  var wasUnlocked = false;
+  try { wasUnlocked = sessionStorage.getItem(UNLOCK_KEY) === '1'; } catch (e) {}
+  if (wasUnlocked) unlock('PIN'); else initPinGate();
 </script>
 </body>
 </html>
