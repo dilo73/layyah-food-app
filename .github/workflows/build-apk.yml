@@ -57,13 +57,23 @@ jobs:
           cat fingerprints.txt
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Generate app assets
         run: node scripts/make-assets.js
 
       - name: Expo prebuild
         run: npx expo prebuild --platform android --clean
+
+      - name: Guard expo-modules-core publishing
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('node_modules/expo-modules-core/android/ExpoModulesCorePlugin.gradle')
+          t = p.read_text()
+          t = t.replace('components.release', 'components.findByName("release")')
+          p.write_text(t)
+          PY
 
       - name: Build APK
         run: |
