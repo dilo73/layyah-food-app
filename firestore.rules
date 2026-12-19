@@ -3,18 +3,63 @@ rules_version = '2';
 // Layyah Food Delivery — Firestore rules for project app33-e5f16.
 // Paste into Firebase Console → Firestore Database → Rules → Publish.
 //
-// v1 note: the app currently uses demo OTP (no Firebase Auth user yet),
-// so these rules allow the app's collections to be read/written without
-// auth. Once real Phone Auth is enabled (PHONE_AUTH_ENABLED=true),
-// tighten to: allow read, write: if request.auth != null;
+// TEST-PHASE rules: the app still uses demo OTP, so there is no Firebase
+// Auth user in the app yet. Reads are public and the app may create/update
+// its lfd_* documents (shops, menu, orders, users, support, ratings,
+// meta). Deletes are restricted to the admin phone +923706508036 when
+// signed in with Firebase Phone Auth (the web admin panel).
+//
+// Once real Phone Auth is live in the app (PHONE_AUTH_ENABLED=true),
+// tighten writes to authenticated users with per-owner checks.
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /lfd_shops/{id}    { allow read, write: if true; }
-    match /lfd_menu/{id}     { allow read, write: if true; }
-    match /lfd_orders/{id}   { allow read, write: if true; }
-    match /lfd_users/{id}    { allow read, write: if true; }
-    match /lfd_support/{id}  { allow read, write: if true; }
-    match /lfd_meta/{id}     { allow read, write: if true; }
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.phone_number == '+923706508036';
+    }
+
+    match /lfd_shops/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
+
+    match /lfd_menu/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
+
+    match /lfd_meta/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
+
+    match /lfd_ratings/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
+
+    match /lfd_orders/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
+
+    match /lfd_users/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
+
+    match /lfd_support/{id} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
   }
 }

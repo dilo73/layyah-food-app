@@ -19,13 +19,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-// expo-firebase-recaptcha removed: its expo-firebase-core native module breaks the Gradle build.
-// Demo OTP mode does not need it; re-add a compatible verifier when real SMS OTP is enabled.
-const FirebaseRecaptchaVerifierModal = () => null;
+import { WebView } from 'react-native-webview';
+// Real SMS OTP uses @react-native-firebase/auth (see lib/auth.js); no
+// reCAPTCHA modal is needed. Demo OTP mode never touches the native module.
 import {
-  FIREBASE_CONFIG,
-  FIREBASE_CONNECTED,
   PHONE_AUTH_ENABLED,
+  getFirebaseSession,
   isValidPkMobile,
   normalizePhone,
   sendOtp,
@@ -35,8 +34,10 @@ import {
   AREAS,
   CATEGORIES,
   ORDER_STEPS,
+  PAYMENT_ACCOUNT,
   PAYMENT_METHODS,
   PHOTOS,
+  SUPPORT_NUMBER,
   areaById,
   deliveryFee,
   distanceKm,
@@ -44,11 +45,10 @@ import {
   itemPhoto,
   newId,
   rs,
-  seedMenu,
-  seedShops,
   shopPhoto,
+  shopRatingInfo,
 } from './lib/data';
-import { pushAll, subscribeCloud, syncDiff } from './lib/cloud';
+import { COLLECTIONS, removeDoc, subscribeCloud, syncDiff } from './lib/cloud';
 
 // Light theme: white/cream surfaces, deep-red brand accents, gold highlights.
 const C = {
@@ -70,21 +70,37 @@ const DB_KEY = 'layyah-food-db-v1';
 function freshDb() {
   return {
     users: {}, // phone -> {phone, name, role, shopId?, rider?}
-    shops: seedShops(),
-    menu: seedMenu(),
+    shops: [], // production starts empty — real shops register in the app
+    menu: [],
     orders: [],
+    ratings: [], // {id, orderId, shopId, customerPhone, customerName, stars, text, at}
     favourites: {}, // phone -> [shopId]
     addresses: {}, // phone -> [{id,label,text,areaId}]
-    supportNumber: '',
+    supportNumber: SUPPORT_NUMBER,
     supportMessages: [],
-    demoRemoved: false,
+    demoRemoved: true,
   };
+}
+
+// Production cleanup: strip demo shops/menu left over from test builds and
+// make sure the support number + ratings defaults exist on old installs.
+function normalizeDb(db) {
+  const demoIds = (db.shops || []).filter((sh) => sh.demo).map((sh) => sh.id);
+  const next = {
+    ...db,
+    shops: (db.shops || []).filter((sh) => !sh.demo),
+    menu: (db.menu || []).filter((i) => !demoIds.includes(i.shopId)),
+    ratings: db.ratings || [],
+    supportNumber: db.supportNumber || SUPPORT_NUMBER,
+    demoRemoved: true,
+  };
+  return next;
 }
 
 async function loadDb() {
   try {
     const raw = await AsyncStorage.getItem(DB_KEY);
-    if (raw) return { ...freshDb(), ...JSON.parse(raw) };
+    if (raw) return normalizeDb({ ...freshDb(), ...JSON.parse(raw) });
   } catch (e) {}
   return freshDb();
 }
@@ -142,6 +158,45 @@ function Stars({ rating }) {
       </Text>
     </View>
   );
+}
+
+/** Read-only 5-star row for a rating value. */
+function StarRow({ stars, size }) {
+  return (
+    <View style={{ flexDirection: 'row' }}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <Ionicons
+          key={n}
+          name={n <= stars ? 'star' : 'star-outline'}
+          size={size || 16}
+          color={C.gold}
+          style={{ marginRight: 2 }}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** Tappable 1–5 star picker. */
+function StarPicker({ value, onChange }) {
+  return (
+    <View style={{ flexDirection: 'row', marginVertical: 8 }}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <Pressable key={n} onPress={() => onChange(n)} hitSlop={6} style={{ marginRight: 6 }}>
+          <Ionicons name={n <= value ? 'star' : 'star-outline'} size={32} color={C.gold} />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function timeAgo(ts) {
+  if (!ts) return '';
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (sec < 60) return sec + 's ago';
+  const min = Math.round(sec / 60);
+  if (min < 60) return min + ' min ago';
+  return Math.round(min / 60) + ' hr ago';
 }
 
 function Header({ title, subtitle, right }) {
@@ -211,15 +266,23 @@ function AuthScreen({ db, setDb, onLogin }) {
 
   async function confirmCode() {
     setBusy(true);
-    const ok = await verifyOtp(fullPhone, code.trim());
+    const res = await verifyOtp(fullPhone, code.trim());
     setBusy(false);
-    if (!ok) {
+    if (!res) {
       Alert.alert('Wrong code', 'The OTP code is incorrect. Please check and try again.');
       return;
     }
     const existing = db.users[fullPhone];
     if (existing) {
-      onLogin(existing);
+      // Real OTP: remember the Firebase uid on the user record.
+      const fb = getFirebaseSession();
+      if (fb && fb.uid && existing.firebaseUid !== fb.uid) {
+        const updated = { ...existing, firebaseUid: fb.uid };
+        setDb({ ...db, users: { ...db.users, [fullPhone]: updated } });
+        onLogin(updated);
+      } else {
+        onLogin(existing);
+      }
     } else {
       setStep('profile');
     }
@@ -228,6 +291,8 @@ function AuthScreen({ db, setDb, onLogin }) {
   function completeProfile() {
     if (!name.trim()) return Alert.alert('Name required', 'Please enter your name.');
     const user = { phone: fullPhone, name: name.trim(), role, areaId: area };
+    const fb = getFirebaseSession();
+    if (fb && fb.uid) user.firebaseUid = fb.uid;
     const next = { ...db, users: { ...db.users } };
     if (role === 'shop') {
       if (!shopName.trim()) return Alert.alert('Shop name required', 'Please enter your shop name.');
@@ -359,10 +424,11 @@ function AuthScreen({ db, setDb, onLogin }) {
 
 // ───────────────────────────── Customer ─────────────────────────────
 
-function ShopCard({ shop, km, isFav, onPress, onFav }) {
+function ShopCard({ shop, km, isFav, ratingInfo, onPress, onFav }) {
   const fee = deliveryFee(shop.baseFee, km);
   const eta = etaMinutes(km);
   const tooFar = km > (shop.radiusKm || 8);
+  const info = ratingInfo || { avg: shop.rating || 0, count: 0 };
   return (
     <Pressable onPress={onPress} style={[s.shopCard, (!shop.open || tooFar) && { opacity: 0.65 }]}>
       <Image source={{ uri: shopPhoto(shop) }} style={s.shopThumb} resizeMode="cover" />
@@ -370,13 +436,17 @@ function ShopCard({ shop, km, isFav, onPress, onFav }) {
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <Text style={s.shopName} numberOfLines={1}>{shop.name}</Text>
           {shop.verified ? <Ionicons name="shield-checkmark" size={15} color={C.green} style={{ marginLeft: 5 }} /> : null}
-          {shop.demo ? (
-            <View style={s.demoBadge}><Text style={s.demoBadgeText}>DEMO</Text></View>
-          ) : null}
         </View>
         <Text style={s.shopTag} numberOfLines={1}>{shop.tagline}</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, flexWrap: 'wrap' }}>
-          <Stars rating={shop.rating} />
+          {info.count > 0 ? (
+            <>
+              <Stars rating={info.avg} />
+              <Text style={s.meta}> ({info.count})</Text>
+            </>
+          ) : (
+            <Text style={[s.meta, { fontWeight: '700', color: C.brand }]}>New shop</Text>
+          )}
           <Text style={s.meta}>  •  {km.toFixed(1)} km  •  {eta} min  •  Fee {rs(fee)}</Text>
         </View>
         <Text style={[s.meta, { marginTop: 2 }]}>
@@ -390,7 +460,7 @@ function ShopCard({ shop, km, isFav, onPress, onFav }) {
   );
 }
 
-function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cloudOk }) {
+function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cloudOk, onRegisterShop }) {
   const [cat, setCat] = useState('all');
   const [query, setQuery] = useState('');
   const [gpsBusy, setGpsBusy] = useState(false);
@@ -427,7 +497,6 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
     .map((sh) => ({ shop: sh, km: distanceKm(myArea, areaById(sh.areaId)) }))
     .sort((a, b) => a.km - b.km);
 
-  const hasDemo = db.shops.some((sh) => sh.demo);
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110 }}>
       <View style={s.hero}>
@@ -450,12 +519,6 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
         <View style={s.warnBanner}>
           <Ionicons name="cloud-offline-outline" size={16} color="#8A6D1F" />
           <Text style={s.warnText}>Cloud sync is off right now — the app is working on this phone only. Orders will sync when the connection is fixed.</Text>
-        </View>
-      ) : null}
-      {hasDemo ? (
-        <View style={s.demoBanner}>
-          <Ionicons name="flask-outline" size={16} color={C.brand} />
-          <Text style={s.demoBannerText}>Shops marked DEMO are test shops so you can try the full order flow. Real shops appear here as they register.</Text>
         </View>
       ) : null}
 
@@ -493,7 +556,24 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
         <Text style={s.section}>Your favourites</Text>
       ) : null}
       {shops.length === 0 ? (
-        <Empty icon="storefront-outline" title="No shops found" sub="Try another category or area." />
+        db.shops.length === 0 ? (
+          <View style={s.empty}>
+            <Ionicons name="storefront-outline" size={44} color={C.gold} />
+            <Text style={s.emptyTitle}>No shops yet in your area</Text>
+            <Text style={s.emptySub}>
+              Layyah's shops are joining one by one. Own a restaurant, grocery,
+              pharmacy or sweets shop? Register it here and start receiving orders.
+            </Text>
+            <Btn
+              title="Register your shop"
+              icon="storefront-outline"
+              onPress={onRegisterShop}
+              style={{ marginTop: 16, alignSelf: 'stretch' }}
+            />
+          </View>
+        ) : (
+          <Empty icon="storefront-outline" title="No shops found" sub="Try another category or area." />
+        )
       ) : (
         shops.map(({ shop, km }) => (
           <ShopCard
@@ -501,6 +581,7 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
             shop={shop}
             km={km}
             isFav={favs.includes(shop.id)}
+            ratingInfo={shopRatingInfo(db.ratings, shop)}
             onPress={() => openShop(shop)}
             onFav={() => toggleFav(shop.id)}
           />
@@ -513,7 +594,13 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
 function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
   const km = distanceKm(areaById(custArea), areaById(shop.areaId));
   const fee = deliveryFee(shop.baseFee, km);
-  const items = db.menu.filter((i) => i.shopId === shop.id);
+  const items = db.menu.filter((i) => i.shopId === shop.id && !i.deleted);
+  const info = shopRatingInfo(db.ratings, shop);
+  const reviews = (db.ratings || [])
+    .filter((r) => r.shopId === shop.id)
+    .slice()
+    .reverse()
+    .slice(0, 10);
   const count = Object.values(cart).reduce((a, b) => a + b, 0);
   const subtotal = items.reduce((sum, i) => sum + (cart[i.id] || 0) * i.price, 0);
 
@@ -540,7 +627,19 @@ function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
             <Text style={[s.heroSub, { marginTop: 6 }]}>
               {shop.address}  •  {km.toFixed(1)} km  •  {etaMinutes(km)} min  •  Delivery {rs(fee)}
             </Text>
-            <Text style={s.heroSub}>Minimum order {rs(shop.minOrder)}  •  {shop.open ? 'Open now' : 'Closed'}{shop.demo ? '  •  Demo shop (test)' : ''}</Text>
+            <Text style={s.heroSub}>Minimum order {rs(shop.minOrder)}  •  {shop.open ? 'Open now' : 'Closed'}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
+              {info.count > 0 ? (
+                <>
+                  <StarRow stars={Math.round(info.avg)} />
+                  <Text style={[s.heroSub, { marginTop: 0, marginLeft: 6 }]}>
+                    {info.avg.toFixed(1)} ({info.count} rating{info.count === 1 ? '' : 's'})
+                  </Text>
+                </>
+              ) : (
+                <Text style={[s.heroSub, { marginTop: 0 }]}>New shop — no ratings yet</Text>
+              )}
+            </View>
           </View>
         </View>
         <Text style={s.section}>Menu</Text>
@@ -564,6 +663,22 @@ function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
             </View>
           ))
         )}
+
+        <Text style={s.section}>Customer reviews</Text>
+        {reviews.length === 0 ? (
+          <Text style={s.meta}>No reviews yet. Be the first to rate this shop after your order.</Text>
+        ) : (
+          reviews.map((r) => (
+            <View key={r.id} style={s.card}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={{ fontWeight: '800', color: C.ink }}>{r.customerName}</Text>
+                <StarRow stars={r.stars} />
+              </View>
+              {r.text ? <Text style={{ color: C.ink, marginTop: 6 }}>{r.text}</Text> : null}
+              <Text style={[s.meta, { marginTop: 4 }]}>{new Date(r.at).toLocaleDateString()}</Text>
+            </View>
+          ))
+        )}
       </ScrollView>
       {count > 0 && (
         <View style={s.bottomBar}>
@@ -580,17 +695,39 @@ function ShopDetail({ db, shop, custArea, cart, setCart, goBack, goCart }) {
 
 function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack }) {
   const [payment, setPayment] = useState('cash');
+  const [txnId, setTxnId] = useState('');
   const [addressText, setAddressText] = useState('');
   const [note, setNote] = useState('');
+  const [dropCoords, setDropCoords] = useState(null);
+  const [gpsBusy, setGpsBusy] = useState(false);
   const saved = db.addresses[user.phone] || [];
   const km = distanceKm(areaById(custArea), areaById(shop.areaId));
   const fee = deliveryFee(shop.baseFee, km);
   const lines = db.menu
-    .filter((i) => i.shopId === shop.id && cart[i.id])
+    .filter((i) => i.shopId === shop.id && !i.deleted && cart[i.id])
     .map((i) => ({ item: i, qty: cart[i.id] }));
   const subtotal = lines.reduce((s2, l) => s2 + l.item.price * l.qty, 0);
   const total = subtotal + fee;
   const belowMin = subtotal < shop.minOrder;
+  const needsTxn = payment !== 'cash';
+
+  async function captureGps() {
+    setGpsBusy(true);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') {
+        Alert.alert('Location off', 'Location permission was not granted. The rider will use your area centre instead.');
+        setGpsBusy(false);
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({});
+      setDropCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      Alert.alert('Location captured', 'Your exact drop point will be shown to the rider on the live map.');
+    } catch (e) {
+      Alert.alert('Location unavailable', 'Could not read GPS. The rider will use your area centre instead.');
+    }
+    setGpsBusy(false);
+  }
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
@@ -626,7 +763,14 @@ function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack 
         </Pressable>
       ))}
       <Field label="Address (house / street / mohalla)" placeholder="e.g. House 12, Street 3, Near Jamia Masjid" value={addressText} onChangeText={setAddressText} />
-      <Text style={[s.meta, { marginBottom: 12 }]}>Area: {areaById(custArea).name}  •  Estimated delivery {etaMinutes(km)} min</Text>
+      <Text style={[s.meta, { marginBottom: 8 }]}>Area: {areaById(custArea).name}  •  Estimated delivery {etaMinutes(km)} min</Text>
+      <Btn
+        title={dropCoords ? 'GPS drop point captured ✓' : gpsBusy ? 'Reading GPS…' : 'Use my GPS location (exact drop point)'}
+        icon="navigate-outline"
+        onPress={captureGps}
+        disabled={gpsBusy}
+        style={{ backgroundColor: dropCoords ? C.green : C.ink, marginBottom: 12 }}
+      />
       <Field label="Note for rider (optional)" placeholder="e.g. Call on arrival" value={note} onChangeText={setNote} />
 
       <Text style={s.section}>Payment method</Text>
@@ -638,16 +782,47 @@ function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack 
         </Pressable>
       ))}
 
+      {needsTxn ? (
+        <View style={s.payInfoBox}>
+          <Text style={{ color: C.ink, fontWeight: '800' }}>
+            Send {rs(total)} to {PAYMENT_ACCOUNT.number} ({PAYMENT_ACCOUNT.name})
+          </Text>
+          <Text style={[s.meta, { marginTop: 4 }]}>
+            Pay via {payment === 'easypaisa' ? 'Easypaisa' : 'JazzCash'} to the number above, then enter
+            your transaction ID below. The shop will verify it before your order is confirmed as paid.
+          </Text>
+          <View style={{ marginTop: 10 }}>
+            <Field
+              label="Transaction ID"
+              placeholder="e.g. 12345678901"
+              value={txnId}
+              onChangeText={setTxnId}
+              autoCapitalize="characters"
+            />
+          </View>
+        </View>
+      ) : (
+        <Text style={[s.meta, { marginTop: 4 }]}>Pay {rs(total)} in cash to the rider when your order arrives.</Text>
+      )}
+
       <Btn
         title="Place order"
         icon="bag-check-outline"
-        disabled={belowMin || lines.length === 0}
+        disabled={belowMin || lines.length === 0 || (needsTxn && !txnId.trim())}
         onPress={() => {
           if (!addressText.trim()) return Alert.alert('Address required', 'Please enter your delivery address.');
+          if (needsTxn && !txnId.trim()) {
+            return Alert.alert('Transaction ID required', 'Please enter the transaction ID of your payment.');
+          }
           placeOrder({
             shopId: shop.id,
             lines: lines.map((l) => ({ itemId: l.item.id, name: l.item.name, price: l.item.price, qty: l.qty })),
             subtotal, fee, total, payment,
+            paymentMethod: payment,
+            paymentTxnId: needsTxn ? txnId.trim() : '',
+            paymentStatus: needsTxn ? 'pending_verification' : 'cod',
+            dropLat: dropCoords ? dropCoords.lat : null,
+            dropLng: dropCoords ? dropCoords.lng : null,
             address: addressText.trim(), areaId: custArea, note: note.trim(),
           });
           setCart({});
@@ -658,9 +833,96 @@ function Checkout({ db, user, shop, custArea, cart, setCart, placeOrder, goBack 
   );
 }
 
+function buildMapHtml(order, shop) {
+  const shopArea = areaById(shop ? shop.areaId : order.areaId);
+  const custArea = areaById(order.areaId);
+  const shopPos = shop && shop.lat ? [shop.lat, shop.lng] : [shopArea.lat, shopArea.lng];
+  const custPos = order.dropLat ? [order.dropLat, order.dropLng] : [custArea.lat, custArea.lng];
+  const riderPos = order.riderLocation ? [order.riderLocation.lat, order.riderLocation.lng] : null;
+  const center = riderPos || shopPos;
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>html,body,#map{height:100%;margin:0;padding:0;background:#FDF1E7}</style>
+</head>
+<body>
+<div id="map"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+  function pin(bg, label) {
+    return L.divIcon({
+      className: '',
+      html: '<div style="background:' + bg + ';color:#fff;border-radius:50%;width:30px;height:30px;display:flex;align-items:center;justify-content:center;font-size:16px;border:2px solid #C9A227;box-shadow:0 1px 4px rgba(0,0,0,.35)">' + label + '</div>',
+      iconSize: [30, 30],
+      iconAnchor: [15, 15]
+    });
+  }
+  var map = L.map('map').setView([${center[0]}, ${center[1]}], 13);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19
+  }).addTo(map);
+  L.marker([${shopPos[0]}, ${shopPos[1]}], { icon: pin('#9E1B32', '🏪') }).addTo(map).bindPopup('Shop');
+  L.marker([${custPos[0]}, ${custPos[1]}], { icon: pin('#1E7A46', '🏠') }).addTo(map).bindPopup('You');
+  var riderMarker = ${riderPos ? `L.marker([${riderPos[0]}, ${riderPos[1]}], { icon: pin('#2B1A1E', '🛵') }).addTo(map).bindPopup('Rider')` : 'null'};
+  window.moveRider = function (lat, lng) {
+    if (!riderMarker) {
+      riderMarker = L.marker([lat, lng], { icon: pin('#2B1A1E', '🛵') }).addTo(map).bindPopup('Rider');
+    } else {
+      riderMarker.setLatLng([lat, lng]);
+    }
+    map.panTo([lat, lng]);
+  };
+  var pts = [[${shopPos[0]}, ${shopPos[1]}], [${custPos[0]}, ${custPos[1]}]];
+  if (riderMarker) pts.push(riderMarker.getLatLng());
+  map.fitBounds(pts, { padding: [36, 36] });
+</script>
+</body>
+</html>`;
+}
+
+function LiveMap({ order, db }) {
+  const shop = db.shops.find((sh) => sh.id === order.shopId);
+  const webRef = useRef(null);
+  // HTML is built once per order; rider movement is injected as JS.
+  const html = useMemo(() => buildMapHtml(order, shop), [order.id]);
+  const rl = order.riderLocation;
+
+  useEffect(() => {
+    if (rl && webRef.current) {
+      webRef.current.injectJavaScript(
+        'window.moveRider && window.moveRider(' + rl.lat + ', ' + rl.lng + '); true;'
+      );
+    }
+  }, [rl && rl.lat, rl && rl.lng]);
+
+  return (
+    <View style={{ marginVertical: 8 }}>
+      <View style={s.mapWrap}>
+        <WebView
+          ref={webRef}
+          source={{ html }}
+          style={{ flex: 1 }}
+          javaScriptEnabled
+          domStorageEnabled
+          originWhitelist={['*']}
+        />
+      </View>
+      <Text style={[s.meta, { marginTop: 6 }]}>
+        {rl
+          ? 'Rider location updated ' + timeAgo(rl.at) + '  •  🏪 Shop  •  🛵 Rider  •  🏠 You'
+          : 'Waiting for rider location… the map will update live once the rider starts moving.'}
+      </Text>
+    </View>
+  );
+}
+
 function TrackingView({ order, db }) {
   const stepIdx = Math.max(0, ORDER_STEPS.indexOf(order.status));
   const riderUser = order.riderPhone ? db.users[order.riderPhone] : null;
+  const showMap = order.status === 'On the way' || !!order.riderLocation;
   return (
     <View>
       <View style={s.trackBar}>
@@ -677,13 +939,15 @@ function TrackingView({ order, db }) {
           </View>
         ))}
       </View>
-      {order.status === 'On the way' && (
+      {showMap ? (
+        <LiveMap order={order} db={db} />
+      ) : order.status !== 'Delivered' && order.status !== 'Rejected' ? (
         <View style={s.mapBox}>
           <Ionicons name="map-outline" size={30} color={C.brand} />
-          <Text style={{ color: C.ink, fontWeight: '700', marginTop: 6 }}>Rider is on the way</Text>
+          <Text style={{ color: C.ink, fontWeight: '700', marginTop: 6 }}>Live map starts when the rider picks up your order</Text>
           <Text style={s.meta}>From {order.shopName} to {areaById(order.areaId).name}</Text>
         </View>
-      )}
+      ) : null}
       {riderUser ? (
         <View style={s.riderCard}>
           <View style={s.avatar}><Text style={s.avatarText}>{riderUser.name.slice(0, 1)}</Text></View>
@@ -704,30 +968,101 @@ function TrackingView({ order, db }) {
   );
 }
 
-function CustomerOrders({ db, user, reorder }) {
+function paymentStatusText(o) {
+  const status = o.paymentStatus || (o.payment === 'cash' ? 'cod' : 'pending_verification');
+  if (status === 'verified') return 'Payment verified ✓';
+  if (status === 'pending_verification') {
+    return 'Payment sent — waiting for shop verification' + (o.paymentTxnId ? ' (Txn ID ' + o.paymentTxnId + ')' : '');
+  }
+  return 'Pay cash on delivery';
+}
+
+function RateOrder({ order, user, onSubmit }) {
+  const [stars, setStars] = useState(5);
+  const [text, setText] = useState('');
+  return (
+    <View style={s.rateBox}>
+      <Text style={{ fontWeight: '800', color: C.ink }}>Rate {order.shopName}</Text>
+      <Text style={s.meta}>How was your order? Your rating helps other customers.</Text>
+      <StarPicker value={stars} onChange={setStars} />
+      <Field
+        label="Review (optional)"
+        placeholder="e.g. Hot and fresh, fast delivery"
+        value={text}
+        onChangeText={setText}
+        multiline
+      />
+      <Btn
+        title="Submit rating"
+        icon="star-outline"
+        onPress={() =>
+          onSubmit({
+            id: newId('rating'),
+            orderId: order.id,
+            shopId: order.shopId,
+            customerPhone: user.phone,
+            customerName: user.name,
+            stars,
+            text: text.trim(),
+            at: Date.now(),
+          })
+        }
+      />
+    </View>
+  );
+}
+
+function CustomerOrders({ db, user, reorder, setDb }) {
   const orders = db.orders.filter((o) => o.customerPhone === user.phone).slice().reverse();
   if (orders.length === 0) {
     return <Empty icon="receipt-outline" title="No orders yet" sub="Your orders will appear here with live tracking." />;
   }
+
+  function submitRating(rating) {
+    if ((db.ratings || []).some((r) => r.orderId === rating.orderId)) {
+      Alert.alert('Already rated', 'You have already rated this order. Thank you!');
+      return;
+    }
+    setDb({ ...db, ratings: [...(db.ratings || []), rating] });
+    Alert.alert('Thank you!', 'Your rating has been saved.');
+  }
+
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110 }}>
       <Text style={s.cardTitle}>My orders</Text>
-      {orders.map((o) => (
+      {orders.map((o) => {
+        const myRating = (db.ratings || []).find((r) => r.orderId === o.id);
+        return (
         <View key={o.id} style={s.card}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
             <Text style={{ fontWeight: '800', color: C.ink }}>Order #{o.number}</Text>
             <Text style={{ color: o.status === 'Delivered' ? C.green : C.brand, fontWeight: '800' }}>{o.status}</Text>
           </View>
-          <Text style={s.meta}>{o.shopName}  •  {new Date(o.createdAt).toLocaleString()}  •  {rs(o.total)}  •  {PAYMENT_METHODS.find((p) => p.id === o.payment)?.name}</Text>
+          <Text style={s.meta}>{o.shopName}  •  {new Date(o.createdAt).toLocaleString()}  •  {rs(o.total)}  •  {PAYMENT_METHODS.find((p) => p.id === (o.paymentMethod || o.payment))?.name}</Text>
+          <Text style={[s.meta, { marginTop: 2, color: o.paymentStatus === 'verified' ? C.green : C.muted, fontWeight: '700' }]}>
+            {paymentStatusText(o)}
+          </Text>
           <Text style={[s.meta, { marginTop: 2 }]}>{o.lines.map((l) => l.name + ' ×' + l.qty).join(', ')}</Text>
           <View style={{ marginTop: 10 }}>
             <TrackingView order={o} db={db} />
           </View>
           {o.status === 'Delivered' && (
+            myRating ? (
+              <View style={s.rateBox}>
+                <Text style={{ fontWeight: '800', color: C.ink }}>Your rating</Text>
+                <View style={{ marginTop: 6 }}><StarRow stars={myRating.stars} size={20} /></View>
+                {myRating.text ? <Text style={{ color: C.ink, marginTop: 6 }}>{myRating.text}</Text> : null}
+              </View>
+            ) : (
+              <RateOrder order={o} user={user} onSubmit={submitRating} />
+            )
+          )}
+          {o.status === 'Delivered' && (
             <Btn title="Order again" icon="repeat-outline" onPress={() => reorder(o)} style={{ marginTop: 12 }} />
           )}
         </View>
-      ))}
+        );
+      })}
     </ScrollView>
   );
 }
@@ -742,11 +1077,27 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
     .filter((o) => o.status !== 'Rejected' && new Date(o.createdAt).toDateString() === new Date().toDateString())
     .reduce((s2, o) => s2 + o.subtotal, 0);
   const pending = orders.filter((o) => o.status === 'Placed').length;
+  const info = shopRatingInfo(db.ratings, shop);
+  const shopReviews = (db.ratings || [])
+    .filter((r) => r.shopId === shop.id)
+    .slice()
+    .reverse()
+    .slice(0, 5);
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110 }}>
       <Text style={s.cardTitle}>{shop.name}</Text>
-      <Text style={s.meta}>{shop.address}  •  {areaById(shop.areaId).name}  •  <Stars rating={shop.rating} /></Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        <Text style={s.meta}>{shop.address}  •  {areaById(shop.areaId).name}  •  </Text>
+        {info.count > 0 ? (
+          <>
+            <Stars rating={info.avg} />
+            <Text style={s.meta}> ({info.count})</Text>
+          </>
+        ) : (
+          <Text style={s.meta}>No ratings yet</Text>
+        )}
+      </View>
 
       <View style={s.card}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -777,9 +1128,20 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
             <Text style={s.meta}>{o.address}, {areaById(o.areaId).name}</Text>
             <Text style={[s.meta, { marginTop: 4 }]}>{o.lines.map((l) => l.name + ' ×' + l.qty).join(', ')}</Text>
             <Text style={{ fontWeight: '700', color: C.ink, marginTop: 4 }}>
-              {rs(o.total)}  •  {PAYMENT_METHODS.find((p) => p.id === o.payment)?.name}
+              {rs(o.total)}  •  {PAYMENT_METHODS.find((p) => p.id === (o.paymentMethod || o.payment))?.name}
+            </Text>
+            <Text style={[s.meta, { marginTop: 2, color: o.paymentStatus === 'verified' ? C.green : C.muted, fontWeight: '700' }]}>
+              {paymentStatusText(o)}
             </Text>
             {o.note ? <Text style={s.meta}>Note: {o.note}</Text> : null}
+            {o.paymentStatus === 'pending_verification' ? (
+              <Btn
+                title="Mark payment verified"
+                icon="shield-checkmark-outline"
+                onPress={() => updateOrder(o.id, { paymentStatus: 'verified' })}
+                style={{ marginTop: 10, backgroundColor: C.green }}
+              />
+            ) : null}
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
               {o.status === 'Placed' && (
                 <>
@@ -800,6 +1162,22 @@ function ShopDashboard({ db, user, updateShop, updateOrder }) {
           </View>
         ))
       )}
+
+      <Text style={s.section}>Customer reviews</Text>
+      {shopReviews.length === 0 ? (
+        <Text style={s.meta}>No reviews yet. Customers can rate your shop after delivery.</Text>
+      ) : (
+        shopReviews.map((r) => (
+          <View key={r.id} style={s.card}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Text style={{ fontWeight: '800', color: C.ink }}>{r.customerName}</Text>
+              <StarRow stars={r.stars} />
+            </View>
+            {r.text ? <Text style={{ color: C.ink, marginTop: 6 }}>{r.text}</Text> : null}
+            <Text style={[s.meta, { marginTop: 4 }]}>{new Date(r.at).toLocaleDateString()}</Text>
+          </View>
+        ))
+      )}
     </ScrollView>
   );
 }
@@ -812,7 +1190,7 @@ function ShopMenu({ db, user, setDb }) {
   const [price, setPrice] = useState('');
   const [desc, setDesc] = useState('');
   if (!shop) return <Empty icon="storefront-outline" title="Shop not found" sub="" />;
-  const items = db.menu.filter((i) => i.shopId === shop.id);
+  const items = db.menu.filter((i) => i.shopId === shop.id && !i.deleted);
 
   function saveItem() {
     const p = parseInt(price, 10);
@@ -868,7 +1246,12 @@ function ShopMenu({ db, user, setDb }) {
                 </Pressable>
                 <Pressable onPress={() => Alert.alert('Delete item', 'Delete "' + item.name + '"?', [
                   { text: 'Cancel' },
-                  { text: 'Delete', style: 'destructive', onPress: () => setDb({ ...db, menu: db.menu.filter((i) => i.id !== item.id) }) },
+                  {
+                    text: 'Delete', style: 'destructive',
+                    // Soft-delete: Firestore rules reserve hard deletes for the
+                    // admin, so the item is flagged deleted and hidden.
+                    onPress: () => setDb({ ...db, menu: db.menu.map((i) => (i.id === item.id ? { ...i, deleted: true, available: false } : i)) }),
+                  },
                 ])}>
                   <Ionicons name="trash-outline" size={20} color={C.red} />
                 </Pressable>
@@ -973,7 +1356,14 @@ function RiderHome({ db, user, setDb, updateOrder }) {
           <Text style={s.meta}>Drop: {o.address}, {areaById(o.areaId).name}</Text>
           <Text style={s.meta}>Customer: {o.customerName}  •  {o.customerPhone}</Text>
           <Text style={{ fontWeight: '700', color: C.ink, marginTop: 4 }}>
-            Collect {o.payment === 'cash' ? rs(o.total) + ' cash' : 'Paid via ' + o.payment}  •  Your fee {rs(o.fee)}
+            {o.paymentStatus === 'verified'
+              ? 'Paid online (verified) — do not collect cash'
+              : o.paymentStatus === 'pending_verification'
+              ? 'Online payment pending verification — do not collect cash'
+              : 'Collect ' + rs(o.total) + ' cash'}  •  Your fee {rs(o.fee)}
+          </Text>
+          <Text style={[s.meta, { marginTop: 4, color: C.green, fontWeight: '700' }]}>
+            📍 Live location sharing is ON — the customer can see you on the map.
           </Text>
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
             <Btn title="Route" icon="navigate-outline" onPress={() => routeLink(o)} style={{ flex: 1, backgroundColor: C.ink }} />
@@ -1010,9 +1400,93 @@ function RiderHome({ db, user, setDb, updateOrder }) {
   );
 }
 
+// ───────────────────────────── Shop registration ─────────────────────────────
+
+function RegisterShop({ user, onSubmit, goBack }) {
+  const [shopName, setShopName] = useState('');
+  const [shopCat, setShopCat] = useState('food');
+  const [shopArea, setShopArea] = useState(user.areaId || 'layyah-city');
+  const [shopAddress, setShopAddress] = useState('');
+  const [tagline, setTagline] = useState('');
+  const [coords, setCoords] = useState(null);
+  const [gpsBusy, setGpsBusy] = useState(false);
+
+  async function captureGps() {
+    setGpsBusy(true);
+    try {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') {
+        Alert.alert('Location off', 'Location permission was not granted. Your shop will use the area centre on the map.');
+        setGpsBusy(false);
+        return;
+      }
+      const pos = await Location.getCurrentPositionAsync({});
+      setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      Alert.alert('Location captured', 'Your shop pin will be exact on the customer live map.');
+    } catch (e) {
+      Alert.alert('Location unavailable', 'Could not read GPS. Your shop will use the area centre on the map.');
+    }
+    setGpsBusy(false);
+  }
+
+  return (
+    <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+      <Pressable onPress={goBack} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 10 }}>
+        <Ionicons name="arrow-back" size={20} color={C.brand} />
+        <Text style={{ color: C.brand, fontWeight: '700', marginLeft: 4 }}>Back</Text>
+      </Pressable>
+      <Text style={s.cardTitle}>Register your shop</Text>
+      <Text style={s.cardSub}>
+        Your shop will appear on the home screen for customers in Layyah. You can
+        add menu items and prices right after registering.
+      </Text>
+      <View style={s.card}>
+        <Field label="Shop / restaurant name" placeholder="e.g. Thal Biryani House" value={shopName} onChangeText={setShopName} />
+        <Text style={s.label}>Shop category</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+          {CATEGORIES.map((c) => (
+            <Chip key={c.id} title={c.name} icon={c.icon} active={shopCat === c.id} onPress={() => setShopCat(c.id)} />
+          ))}
+        </View>
+        <Text style={s.label}>Shop area</Text>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+          {AREAS.map((a) => (
+            <Chip key={a.id} title={a.name} active={shopArea === a.id} onPress={() => setShopArea(a.id)} />
+          ))}
+        </ScrollView>
+        <Field label="Shop address" placeholder="Street / bazaar name" value={shopAddress} onChangeText={setShopAddress} />
+        <Field label="Tagline (optional)" placeholder="e.g. Chicken biryani, pulao and BBQ" value={tagline} onChangeText={setTagline} />
+        <Btn
+          title={coords ? 'Shop GPS captured ✓' : gpsBusy ? 'Reading GPS…' : 'Use shop GPS location (optional)'}
+          icon="navigate-outline"
+          onPress={captureGps}
+          disabled={gpsBusy}
+          style={{ backgroundColor: coords ? C.green : C.ink, marginBottom: 12 }}
+        />
+        <Btn
+          title="Register shop"
+          icon="storefront-outline"
+          onPress={() => {
+            if (!shopName.trim()) return Alert.alert('Shop name required', 'Please enter your shop name.');
+            onSubmit({
+              name: shopName.trim(),
+              category: shopCat,
+              areaId: shopArea,
+              address: shopAddress.trim() || areaById(shopArea).name,
+              tagline: tagline.trim() || 'New shop on Layyah Food Delivery',
+              lat: coords ? coords.lat : null,
+              lng: coords ? coords.lng : null,
+            });
+          }}
+        />
+      </View>
+    </ScrollView>
+  );
+}
+
 // ───────────────────────────── Profile & Support ─────────────────────────────
 
-function ProfileScreen({ db, user, setDb, logout, cloudOk }) {
+function ProfileScreen({ db, user, setDb, logout, cloudOk, onRegisterShop }) {
   const [addrLabel, setAddrLabel] = useState('Home');
   const [addrText, setAddrText] = useState('');
   const [supportMsg, setSupportMsg] = useState('');
@@ -1084,6 +1558,15 @@ function ProfileScreen({ db, user, setDb, logout, cloudOk }) {
 
       {user.role === 'customer' && (
         <>
+          <Text style={s.section}>Own a shop?</Text>
+          <View style={s.card}>
+            <Text style={[s.meta, { marginBottom: 10 }]}>
+              Register your restaurant, grocery, pharmacy or sweets shop and start
+              receiving orders from Layyah customers.
+            </Text>
+            <Btn title="Register your shop" icon="storefront-outline" onPress={onRegisterShop} />
+          </View>
+
           <Text style={s.section}>Saved addresses</Text>
           {saved.map((a) => (
             <View key={a.id} style={s.savedAddr}>
@@ -1109,7 +1592,12 @@ function ProfileScreen({ db, user, setDb, logout, cloudOk }) {
         {db.supportNumber ? (
           <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
             <Btn title="Call support" icon="call-outline" onPress={() => Linking.openURL('tel:' + db.supportNumber)} style={{ flex: 1 }} />
-            <Btn title="WhatsApp" icon="logo-whatsapp" onPress={() => Linking.openURL('https://wa.me/' + db.supportNumber.replace(/[^0-9]/g, ''))} style={{ flex: 1, backgroundColor: C.green }} />
+            <Btn
+              title="WhatsApp"
+              icon="logo-whatsapp"
+              onPress={() => Linking.openURL('https://wa.me/' + normalizePhone(db.supportNumber).replace(/[^0-9]/g, ''))}
+              style={{ flex: 1, backgroundColor: C.green }}
+            />
           </View>
         ) : (
           <Text style={[s.meta, { marginBottom: 10 }]}>Send us a message below and we will get back to you.</Text>
@@ -1155,7 +1643,7 @@ function ProfileScreen({ db, user, setDb, logout, cloudOk }) {
 
       <Btn title="Logout" icon="log-out-outline" onPress={logout} style={{ marginTop: 20, backgroundColor: C.ink }} />
       <Text style={[s.meta, { textAlign: 'center', marginTop: 14 }]}>
-        Layyah Food Delivery v1.0  •  {PHONE_AUTH_ENABLED ? 'Real SMS OTP via Firebase' : 'Demo OTP mode — real SMS starts after Firebase Phone sign-in is enabled'}
+        Layyah Food Delivery v1.1  •  {PHONE_AUTH_ENABLED ? 'Real SMS OTP via Firebase' : 'Demo OTP mode — real SMS starts after Firebase Phone sign-in is enabled'}
       </Text>
     </ScrollView>
   );
@@ -1173,9 +1661,8 @@ export default function App() {
   const [checkout, setCheckout] = useState(false);
   const [custArea, setCustArea] = useState('layyah-city');
   const [cloudOk, setCloudOk] = useState(true);
+  const [registeringShop, setRegisteringShop] = useState(false);
   const dbRef = useRef(null);
-  const recaptchaRef = useRef(null);
-  const cloudSeededRef = useRef(false);
 
   useEffect(() => {
     (async () => {
@@ -1196,20 +1683,23 @@ export default function App() {
           if (!cur) return;
           const next = { ...cur, ...partial };
           if (partial.users) next.users = { ...cur.users, ...partial.users };
-          // First cloud contact with an empty cloud: seed demo shops up so
-          // every phone sees the same starting point.
-          if (
-            !cloudSeededRef.current &&
-            partial.shops &&
-            partial.shops.length === 0 &&
-            cur.shops.length > 0 &&
-            !cur.demoRemoved
-          ) {
-            cloudSeededRef.current = true;
-            pushAll(cur);
-            return;
+          // Production cleanup: demo shops/menu from test builds must never
+          // reach the UI. Filter them out and ask the cloud to delete them
+          // (deletes succeed once the admin is signed in; until then the
+          // local filter keeps the app clean).
+          if (partial.shops) {
+            const demoShops = partial.shops.filter((sh) => sh.demo);
+            if (demoShops.length > 0) {
+              next.shops = partial.shops.filter((sh) => !sh.demo);
+              demoShops.forEach((sh) => removeDoc(COLLECTIONS.shops, sh.id));
+              const demoIds = demoShops.map((sh) => sh.id);
+              next.menu = (next.menu || []).filter((i) => !demoIds.includes(i.shopId));
+              (partial.menu || [])
+                .filter((i) => demoIds.includes(i.shopId))
+                .forEach((i) => removeDoc(COLLECTIONS.menu, i.id));
+            }
           }
-          if (partial.shops && partial.shops.length > 0) cloudSeededRef.current = true;
+          if (!next.supportNumber) next.supportNumber = SUPPORT_NUMBER;
           dbRef.current = next;
           setDbState(next);
           saveDb(next);
@@ -1230,6 +1720,73 @@ export default function App() {
 
   const user = sessionPhone && db ? db.users[sessionPhone] : null;
 
+  // Rider live tracking: while this rider has an "On the way" delivery,
+  // watch GPS and write riderLocation onto the order (max 1 write / 5 s per
+  // order). Orders sync via Firestore, so the customer's live map updates.
+  // Watching stops automatically when no active delivery remains
+  // (delivered / cancelled / logged out).
+  const activeDeliveryIds =
+    user && user.role === 'rider' && db
+      ? db.orders
+          .filter((o) => o.riderPhone === user.phone && o.status === 'On the way')
+          .map((o) => o.id)
+          .join(',')
+      : '';
+
+  useEffect(() => {
+    if (!activeDeliveryIds) return undefined;
+    let sub = null;
+    let cancelled = false;
+    const lastWrite = {};
+    (async () => {
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (perm.status !== 'granted' || cancelled) return;
+        sub = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.Balanced,
+            timeInterval: 5000,
+            distanceInterval: 10,
+          },
+          (pos) => {
+            const cur = dbRef.current;
+            if (!cur) return;
+            const now = Date.now();
+            const ids = activeDeliveryIds.split(',');
+            let changed = false;
+            const orders = cur.orders.map((o) => {
+              if (
+                ids.includes(o.id) &&
+                o.status === 'On the way' &&
+                now - (lastWrite[o.id] || 0) >= 5000
+              ) {
+                lastWrite[o.id] = now;
+                changed = true;
+                return {
+                  ...o,
+                  riderLocation: {
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    at: now,
+                  },
+                };
+              }
+              return o;
+            });
+            if (changed) setDb({ ...cur, orders });
+          }
+        );
+        if (cancelled && sub) sub.remove();
+      } catch (e) {
+        // Location unavailable: tracking simply does not start.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (sub) sub.remove();
+    };
+  }, [activeDeliveryIds]);
+
   async function onLogin(u) {
     setSessionPhone(u.phone);
     setCustArea(u.areaId || 'layyah-city');
@@ -1241,6 +1798,7 @@ export default function App() {
     setSessionPhone(null);
     setOpenShopId(null);
     setCheckout(false);
+    setRegisteringShop(false);
     setCart({});
     await AsyncStorage.removeItem('layyah-session');
   }
@@ -1265,6 +1823,7 @@ export default function App() {
 
   function placeOrder(payload) {
     const shop = db.shops.find((sh) => sh.id === payload.shopId);
+    const dropArea = areaById(payload.areaId);
     const order = {
       id: newId('order'),
       number: db.orders.length + 1,
@@ -1277,6 +1836,12 @@ export default function App() {
       fee: payload.fee,
       total: payload.total,
       payment: payload.payment,
+      paymentMethod: payload.paymentMethod || payload.payment,
+      paymentTxnId: payload.paymentTxnId || '',
+      paymentStatus: payload.paymentStatus || (payload.payment === 'cash' ? 'cod' : 'pending_verification'),
+      dropLat: payload.dropLat != null ? payload.dropLat : dropArea.lat,
+      dropLng: payload.dropLng != null ? payload.dropLng : dropArea.lng,
+      riderLocation: null,
       address: payload.address,
       areaId: payload.areaId,
       note: payload.note,
@@ -1297,6 +1862,35 @@ export default function App() {
 
   function updateShop(id, patch) {
     setDb({ ...db, shops: db.shops.map((sh) => (sh.id === id ? { ...sh, ...patch } : sh)) });
+  }
+
+  function registerShop(form) {
+    const shop = {
+      id: newId('shop'),
+      ownerPhone: user.phone,
+      name: form.name,
+      category: form.category,
+      areaId: form.areaId,
+      address: form.address,
+      tagline: form.tagline,
+      lat: form.lat,
+      lng: form.lng,
+      rating: 5.0,
+      open: true,
+      minOrder: 200,
+      baseFee: 100,
+      radiusKm: 8,
+      verified: false,
+    };
+    const updatedUser = { ...user, role: 'shop', shopId: shop.id };
+    setDb({
+      ...db,
+      shops: [...db.shops, shop],
+      users: { ...db.users, [user.phone]: updatedUser },
+    });
+    setRegisteringShop(false);
+    setTab('menu');
+    Alert.alert('Shop registered', shop.name + ' is now live. Add your menu items so customers can order.');
   }
 
   function reorder(order) {
@@ -1322,16 +1916,6 @@ export default function App() {
       <SafeAreaProvider>
         <SafeAreaView style={s.root}>
           <StatusBar style="dark" />
-          {PHONE_AUTH_ENABLED ? (
-            <FirebaseRecaptchaVerifierModal
-              ref={(r) => {
-                recaptchaRef.current = r;
-                global.__recaptchaVerifier = r;
-              }}
-              firebaseConfig={FIREBASE_CONFIG}
-              attemptInvisibleVerification
-            />
-          ) : null}
           <AuthScreen db={db} setDb={setDb} onLogin={onLogin} />
         </SafeAreaView>
       </SafeAreaProvider>
@@ -1369,7 +1953,13 @@ export default function App() {
           }
         />
         <View style={{ flex: 1 }}>
-          {user.role === 'customer' && checkout && activeShop ? (
+          {user.role === 'customer' && registeringShop ? (
+            <RegisterShop
+              user={user}
+              onSubmit={registerShop}
+              goBack={() => setRegisteringShop(false)}
+            />
+          ) : user.role === 'customer' && checkout && activeShop ? (
             <Checkout
               db={db} user={user} shop={activeShop} custArea={custArea}
               cart={cart} setCart={setCart} placeOrder={placeOrder}
@@ -1381,7 +1971,10 @@ export default function App() {
               goBack={() => setOpenShopId(null)} goCart={() => setCheckout(true)}
             />
           ) : tab === 'profile' ? (
-            <ProfileScreen db={db} user={user} setDb={setDb} logout={logout} cloudOk={cloudOk} />
+            <ProfileScreen
+              db={db} user={user} setDb={setDb} logout={logout} cloudOk={cloudOk}
+              onRegisterShop={() => { setRegisteringShop(true); setTab('home'); }}
+            />
           ) : user.role === 'shop' && tab === 'menu' ? (
             <ShopMenu db={db} user={user} setDb={setDb} />
           ) : user.role === 'shop' ? (
@@ -1389,11 +1982,12 @@ export default function App() {
           ) : user.role === 'rider' ? (
             <RiderHome db={db} user={user} setDb={setDb} updateOrder={updateOrder} />
           ) : tab === 'orders' ? (
-            <CustomerOrders db={db} user={user} reorder={reorder} />
+            <CustomerOrders db={db} user={user} reorder={reorder} setDb={setDb} />
           ) : (
             <CustomerHome
               db={db} user={user} custArea={custArea} setCustArea={setCustArea}
               openShop={openShop} toggleFav={toggleFav} cloudOk={cloudOk}
+              onRegisterShop={() => setRegisteringShop(true)}
             />
           )}
         </View>
@@ -1553,6 +2147,18 @@ const s = StyleSheet.create({
   mapBox: {
     backgroundColor: '#FDF1E7', borderRadius: 14, borderWidth: 1, borderColor: C.line,
     padding: 14, alignItems: 'center', marginVertical: 8,
+  },
+  mapWrap: {
+    height: 250, borderRadius: 14, overflow: 'hidden',
+    borderWidth: 1, borderColor: C.line, backgroundColor: '#FDF1E7',
+  },
+  payInfoBox: {
+    backgroundColor: '#FFF8E6', borderWidth: 1, borderColor: C.gold,
+    borderRadius: 14, padding: 14, marginTop: 6,
+  },
+  rateBox: {
+    backgroundColor: '#FFF8E6', borderWidth: 1, borderColor: C.gold,
+    borderRadius: 14, padding: 14, marginTop: 12,
   },
   riderCard: {
     flexDirection: 'row', alignItems: 'center', backgroundColor: C.chip, borderRadius: 14,
