@@ -79,7 +79,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease assembleDebug --no-daemon
+          ./gradlew assembleRelease assembleDebug bundleRelease --no-daemon
 
       - name: Zipalign, re-sign with v1+v2+v3 and verify
         run: |
@@ -90,6 +90,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk layyah-food-delivery-debug.apk
           "$BT/apksigner" verify --verbose layyah-food-delivery-debug.apk
           ls -la layyah-food-delivery.apk layyah-food-delivery-debug.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab layyah-food-delivery.aab
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -115,10 +116,10 @@ jobs:
           - SHA-256: $SHA256
           EOF
           if gh release view v1.0.1 >/dev/null 2>&1; then
-            gh release upload v1.0.1 layyah-food-delivery.apk layyah-food-delivery-debug.apk fingerprints.txt --clobber
+            gh release upload v1.0.1 layyah-food-delivery.apk layyah-food-delivery-debug.apk layyah-food-delivery.aab fingerprints.txt --clobber
             gh release edit v1.0.1 --notes-file release-notes.md
           else
-            gh release create v1.0.1 layyah-food-delivery.apk layyah-food-delivery-debug.apk fingerprints.txt \
+            gh release create v1.0.1 layyah-food-delivery.apk layyah-food-delivery-debug.apk layyah-food-delivery.aab fingerprints.txt \
               --title "Layyah Food Delivery v1.0.1 (test APK)" \
               --notes-file release-notes.md \
               --target "$GITHUB_SHA"
