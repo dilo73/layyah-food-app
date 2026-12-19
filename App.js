@@ -300,7 +300,7 @@ function AuthScreen({ db, setDb, onLogin }) {
         id: newId('shop'), ownerPhone: fullPhone, name: shopName.trim(),
         category: shopCat, areaId: shopArea,
         address: shopAddress.trim() || areaById(shopArea).name,
-        rating: 5.0, open: true, minOrder: 200, baseFee: 100, radiusKm: 8, verified: false,
+        rating: 5.0, open: true, active: true, minOrder: 200, baseFee: 100, radiusKm: 8, verified: false,
         tagline: 'New shop on Layyah Food Delivery',
       };
       next.shops = [...db.shops, shop];
@@ -308,7 +308,7 @@ function AuthScreen({ db, setDb, onLogin }) {
     }
     if (role === 'rider') {
       if (!bike.trim()) return Alert.alert('Bike number required', 'Please enter your bike number.');
-      user.rider = { bike: bike.trim().toUpperCase(), online: false, verified: false, earnings: 0 };
+      user.rider = { bike: bike.trim().toUpperCase(), online: false, verified: false, blocked: false, earnings: 0 };
     }
     next.users[fullPhone] = user;
     setDb(next);
@@ -492,6 +492,7 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
   }
 
   const shops = db.shops
+    .filter((sh) => sh.active !== false) // admin-removed shops never show to customers
     .filter((sh) => cat === 'all' || sh.category === cat)
     .filter((sh) => !query || sh.name.toLowerCase().includes(query.toLowerCase()))
     .map((sh) => ({ shop: sh, km: distanceKm(myArea, areaById(sh.areaId)) }))
@@ -556,7 +557,7 @@ function CustomerHome({ db, user, custArea, setCustArea, openShop, toggleFav, cl
         <Text style={s.section}>Your favourites</Text>
       ) : null}
       {shops.length === 0 ? (
-        db.shops.length === 0 ? (
+        db.shops.filter((sh) => sh.active !== false).length === 0 ? (
           <View style={s.empty}>
             <Ionicons name="storefront-outline" size={44} color={C.gold} />
             <Text style={s.emptyTitle}>No shops yet in your area</Text>
@@ -1300,6 +1301,7 @@ function ShopMenu({ db, user, setDb }) {
 function RiderHome({ db, user, setDb, updateOrder }) {
   const me = db.users[user.phone];
   const rider = me?.rider || { bike: '', online: false, verified: false, earnings: 0 };
+  const blocked = rider.blocked === true;
   const available = db.orders.filter(
     (o) => ['Accepted', 'Preparing'].includes(o.status) && !o.riderPhone
   );
@@ -1308,6 +1310,10 @@ function RiderHome({ db, user, setDb, updateOrder }) {
   const earnings = delivered.reduce((s2, o) => s2 + o.fee, 0);
 
   function setOnline(v) {
+    if (blocked) {
+      Alert.alert('Account paused', 'Your rider account is paused by admin. Contact support 03706508036.');
+      return;
+    }
     setDb({
       ...db,
       users: { ...db.users, [user.phone]: { ...me, rider: { ...rider, online: v } } },
@@ -1336,11 +1342,17 @@ function RiderHome({ db, user, setDb, updateOrder }) {
             </Text>
             <Text style={s.meta}>Bike {rider.bike}  •  {rider.verified ? 'Verified rider' : 'Verification pending'}</Text>
           </View>
-          <Switch value={rider.online} onValueChange={setOnline} trackColor={{ true: C.green }} />
+          <Switch value={!blocked && rider.online} onValueChange={setOnline} disabled={blocked} trackColor={{ true: C.green }} />
         </View>
-        <Text style={{ marginTop: 8, color: rider.online ? C.green : C.muted, fontWeight: '700' }}>
-          {rider.online ? 'You are ONLINE — new deliveries will appear below' : 'You are OFFLINE'}
-        </Text>
+        {blocked ? (
+          <Text style={{ marginTop: 8, color: C.red, fontWeight: '800' }}>
+            Your rider account is paused by admin. Contact support 03706508036.
+          </Text>
+        ) : (
+          <Text style={{ marginTop: 8, color: rider.online ? C.green : C.muted, fontWeight: '700' }}>
+            {rider.online ? 'You are ONLINE — new deliveries will appear below' : 'You are OFFLINE'}
+          </Text>
+        )}
         <View style={{ flexDirection: 'row', marginTop: 12 }}>
           <View style={s.statBox}><Text style={s.statNum}>{rs(earnings)}</Text><Text style={s.meta}>Earnings</Text></View>
           <View style={s.statBox}><Text style={s.statNum}>{delivered.length}</Text><Text style={s.meta}>Deliveries done</Text></View>
@@ -1373,7 +1385,9 @@ function RiderHome({ db, user, setDb, updateOrder }) {
       ))}
 
       <Text style={s.section}>Available deliveries</Text>
-      {!rider.online ? (
+      {blocked ? (
+        <Empty icon="pause-circle-outline" title="Rider account paused" sub="Your rider account is paused by admin. Contact support 03706508036." />
+      ) : !rider.online ? (
         <Empty icon="power-outline" title="Go online to see deliveries" sub="Turn on the switch above when you are ready to deliver." />
       ) : available.length === 0 ? (
         <Empty icon="bicycle-outline" title="No deliveries waiting" sub="Accepted orders from shops will appear here." />
@@ -1390,7 +1404,13 @@ function RiderHome({ db, user, setDb, updateOrder }) {
                 title="Accept delivery"
                 icon="bicycle-outline"
                 style={{ marginTop: 10 }}
-                onPress={() => updateOrder(o.id, { status: 'On the way', riderPhone: user.phone })}
+                onPress={() => {
+                  if (blocked) {
+                    Alert.alert('Account paused', 'Your rider account is paused by admin. Contact support 03706508036.');
+                    return;
+                  }
+                  updateOrder(o.id, { status: 'On the way', riderPhone: user.phone });
+                }}
               />
             </View>
           );
@@ -1810,6 +1830,10 @@ export default function App() {
   }
 
   function openShop(shop) {
+    if (shop.active === false) {
+      Alert.alert('Shop unavailable', 'This shop is not available right now.');
+      return;
+    }
     if (cartShopId && cartShopId !== shop.id && Object.keys(cart).length > 0) {
       Alert.alert('Start new cart?', 'Your cart has items from another shop. Clear it and open this shop?', [
         { text: 'Cancel' },
@@ -1877,6 +1901,7 @@ export default function App() {
       lng: form.lng,
       rating: 5.0,
       open: true,
+      active: true,
       minOrder: 200,
       baseFee: 100,
       radiusKm: 8,
@@ -1940,7 +1965,9 @@ export default function App() {
           { id: 'profile', label: 'Profile', icon: 'person-outline' },
         ];
 
-  const activeShop = openShopId ? db.shops.find((sh) => sh.id === openShopId) : null;
+  const activeShop = openShopId
+    ? db.shops.find((sh) => sh.id === openShopId && sh.active !== false)
+    : null;
 
   return (
     <SafeAreaProvider>
