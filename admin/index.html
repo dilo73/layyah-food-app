@@ -93,7 +93,7 @@
 <header>
   <div>
     <h1>Layyah Food Delivery — Admin</h1>
-    <div class="sub">Orders, sales, shops, payments, riders, support &amp; ratings — sab ek jagah</div>
+    <div class="sub">Orders, sales, shops, payments, riders, support &amp; ratings — everything in one place</div>
   </div>
   <div class="spacer"></div>
   <span id="who" class="muted"></span>
@@ -109,17 +109,17 @@
 
     <!-- PIN gate (works now, before Phone Auth) -->
     <div id="pinSetStep" class="hidden">
-      <p class="muted">Pehli dafa hai — apna admin PIN set karo (4–6 digits). Ye PIN yaad rakhna, panel kholne ke liye yahi lagega.</p>
+      <p class="muted">First time here — set your admin PIN (4–6 digits). Remember this PIN; you will need it to open the panel.</p>
       <label for="pinSet1">New PIN</label>
       <input id="pinSet1" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
-      <label for="pinSet2">PIN dobara likho</label>
+      <label for="pinSet2">Enter PIN again</label>
       <input id="pinSet2" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
-      <button id="pinSetBtn" class="btn green">PIN set karo</button>
+      <button id="pinSetBtn" class="btn green">Set PIN</button>
     </div>
     <div id="pinStep" class="hidden">
       <label for="pinInput">Admin PIN</label>
       <input id="pinInput" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
-      <button id="pinBtn" class="btn">Panel kholo</button>
+      <button id="pinBtn" class="btn">Open panel</button>
     </div>
 
     <p style="margin-top:14px"><button id="otpToggle" class="linkish">Login with phone OTP</button></p>
@@ -152,19 +152,19 @@
     <!-- Daily / Weekly / Monthly -->
     <div class="periods">
       <div class="period">
-        <h3>📅 Aaj (Today)</h3>
+        <h3>📅 Today</h3>
         <div class="row"><span>Orders</span><b id="pTodayOrders">–</b></div>
         <div class="row"><span>Delivered</span><b id="pTodayDelivered">–</b></div>
         <div class="row"><span>Sales (delivered)</span><b id="pTodayRevenue">–</b></div>
       </div>
       <div class="period">
-        <h3>🗓️ Is Haftay (This Week)</h3>
+        <h3>🗓️ This Week</h3>
         <div class="row"><span>Orders</span><b id="pWeekOrders">–</b></div>
         <div class="row"><span>Delivered</span><b id="pWeekDelivered">–</b></div>
         <div class="row"><span>Sales (delivered)</span><b id="pWeekRevenue">–</b></div>
       </div>
       <div class="period">
-        <h3>📆 Is Mahinay (This Month)</h3>
+        <h3>📆 This Month</h3>
         <div class="row"><span>Orders</span><b id="pMonthOrders">–</b></div>
         <div class="row"><span>Delivered</span><b id="pMonthDelivered">–</b></div>
         <div class="row"><span>Sales (delivered)</span><b id="pMonthRevenue">–</b></div>
@@ -282,7 +282,7 @@
     <input id="pinCur" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
     <label for="pinNew1">New PIN (4–6 digits)</label>
     <input id="pinNew1" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
-    <label for="pinNew2">New PIN dobara</label>
+    <label for="pinNew2">New PIN again</label>
     <input id="pinNew2" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
     <button id="pinChangeSave" class="btn green">Save new PIN</button>
     <button id="pinChangeCancel" class="btn ink">Cancel</button>
@@ -453,26 +453,26 @@
   $('pinSetBtn').addEventListener('click', function () {
     clearError();
     var p1 = $('pinSet1').value.trim(), p2 = $('pinSet2').value.trim();
-    if (!validPin(p1)) { showError('PIN 4–6 digits ka hona chahiye.'); return; }
-    if (p1 !== p2) { showError('Dono PIN match nahi karte — dobara likho.'); return; }
+    if (!validPin(p1)) { showError('PIN must be 4–6 digits.'); return; }
+    if (p1 !== p2) { showError('PINs do not match — please try again.'); return; }
     $('pinSetBtn').disabled = true;
     sha256Hex(p1).then(function (h) { return savePinHash(h); }).then(function () {
       unlock('PIN');
     }).catch(function () {
-      showError('PIN set nahi ho saka. Panel ko HTTPS par kholo (GitHub Pages) aur dobara try karo.');
+      showError('Could not set PIN. Open the panel over HTTPS (GitHub Pages) and try again.');
     }).then(function () { $('pinSetBtn').disabled = false; });
   });
 
   $('pinBtn').addEventListener('click', function () {
     clearError();
     var p = $('pinInput').value.trim();
-    if (!validPin(p)) { showError('PIN 4–6 digits ka hota hai.'); return; }
+    if (!validPin(p)) { showError('PIN must be 4–6 digits.'); return; }
     $('pinBtn').disabled = true;
     Promise.all([sha256Hex(p), getStoredPinHash()]).then(function (res) {
       if (res[1] && res[0] === res[1]) unlock('PIN');
-      else showError('Galat PIN. Dobara try karo.');
+      else showError('Wrong PIN. Please try again.');
     }).catch(function () {
-      showError('PIN check nahi ho saka. Dobara try karo.');
+      showError('Could not check PIN. Please try again.');
     }).then(function () { $('pinBtn').disabled = false; });
   });
   $('pinInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('pinBtn').click(); });
@@ -487,14 +487,14 @@
     var errEl = $('pinModalError');
     var fail = function (m) { errEl.textContent = m; errEl.classList.remove('hidden'); };
     var cur = $('pinCur').value.trim(), n1 = $('pinNew1').value.trim(), n2 = $('pinNew2').value.trim();
-    if (!validPin(n1)) { fail('New PIN 4–6 digits ka hona chahiye.'); return; }
-    if (n1 !== n2) { fail('New PIN dono jagah match nahi karta.'); return; }
+    if (!validPin(n1)) { fail('New PIN must be 4–6 digits.'); return; }
+    if (n1 !== n2) { fail('New PINs do not match.'); return; }
     Promise.all([sha256Hex(cur), getStoredPinHash()]).then(function (res) {
-      if (!res[1] || res[0] !== res[1]) { fail('Current PIN galat hai.'); return null; }
+      if (!res[1] || res[0] !== res[1]) { fail('Current PIN is wrong.'); return null; }
       return sha256Hex(n1).then(savePinHash);
     }).then(function (done) {
-      if (done !== null) { $('pinModal').classList.add('hidden'); alert('PIN change ho gaya.'); }
-    }).catch(function () { fail('PIN change nahi ho saka. Dobara try karo.'); });
+      if (done !== null) { $('pinModal').classList.add('hidden'); alert('PIN changed.'); }
+    }).catch(function () { fail('Could not change PIN. Please try again.'); });
   });
 
   function unlock(how) {
@@ -545,7 +545,7 @@
       })
       .catch(function (e) {
         if (e && e.code === 'auth/operation-not-allowed') {
-          showError('Phone sign-in is not enabled yet — abhi PIN se login karo. (Firebase Console → Authentication → Sign-in method → Phone → Enable)');
+          showError('Phone sign-in is not enabled yet — please log in with your PIN for now. (Firebase Console → Authentication → Sign-in method → Phone → Enable)');
         } else {
           showError('Could not send the code (' + (e && e.code ? e.code : 'error') + '). Please try again.');
         }
