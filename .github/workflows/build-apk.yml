@@ -79,7 +79,17 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease assembleDebug --no-daemon
+
+      - name: Zipalign, re-sign with v1+v2+v3 and verify
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/zipalign" -f -p 4 android/app/build/outputs/apk/release/app-release.apk aligned.apk
+          "$BT/apksigner" sign --ks keystore/layyah-release.keystore --ks-pass pass:layyah123 --key-pass pass:layyah123 --ks-key-alias layyah --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out layyah-food-delivery.apk aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs layyah-food-delivery.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk layyah-food-delivery-debug.apk
+          "$BT/apksigner" verify --verbose layyah-food-delivery-debug.apk
+          ls -la layyah-food-delivery.apk layyah-food-delivery-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -91,25 +101,25 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk layyah-food-delivery.apk
           SHA1=$(grep "SHA1:" fingerprints.txt | head -1 | sed 's/.*SHA1: *//')
           SHA256=$(grep "SHA256:" fingerprints.txt | head -1 | sed 's/.*SHA256: *//')
           cat > release-notes.md <<EOF
-          Layyah Food Delivery — Android test APK v1.0.0
+          Layyah Food Delivery — Android test APK v1.0.1
 
           Install: download layyah-food-delivery.apk and open it on your Android phone (allow "Install unknown apps" if asked).
+          If the main APK still refuses to install, try layyah-food-delivery-debug.apk instead.
 
           Demo OTP mode: the login code is shown on screen for testing.
           Real SMS OTP: in Firebase Console (project app33-e5f16) enable Authentication, Phone, add Android app com.layyah.fooddelivery with these fingerprints, then set PHONE_AUTH_ENABLED=true in lib/auth.js and rebuild.
           - SHA-1: $SHA1
           - SHA-256: $SHA256
           EOF
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 layyah-food-delivery.apk fingerprints.txt --clobber
-            gh release edit v1.0.0 --notes-file release-notes.md
+          if gh release view v1.0.1 >/dev/null 2>&1; then
+            gh release upload v1.0.1 layyah-food-delivery.apk layyah-food-delivery-debug.apk fingerprints.txt --clobber
+            gh release edit v1.0.1 --notes-file release-notes.md
           else
-            gh release create v1.0.0 layyah-food-delivery.apk fingerprints.txt \
-              --title "Layyah Food Delivery v1.0.0 (test APK)" \
+            gh release create v1.0.1 layyah-food-delivery.apk layyah-food-delivery-debug.apk fingerprints.txt \
+              --title "Layyah Food Delivery v1.0.1 (test APK)" \
               --notes-file release-notes.md \
               --target "$GITHUB_SHA"
           fi
